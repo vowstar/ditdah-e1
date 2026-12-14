@@ -14,10 +14,6 @@
 /test/**/coverage.dat
 /test/**/__pycache__/
 /test/**/.pytest_cache/
-/test/**/ucli.key
-/test/**/novas.*
-/test/**/verdiLog/
-/test/**/xrun.*
 
 # Python
 __pycache__/
@@ -30,18 +26,4 @@ __pycache__/
 # Scala CLI / BSP metadata
 .bsp/
 .scala-build/
-
-# Commercial FPV session artefacts. Every driver anchors these under result/,
-# but a hand-run tool leaves them wherever it was launched.
-jgproj/
-jgproject/
-vcst_rtdb/
-novas.*
-*.vcf
-jg.log
-vcf.log
-*.jg.log
-verdiLog/
-DVEfiles/
-ucli.key
 witness.vcd

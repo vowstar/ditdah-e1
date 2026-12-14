@@ -33,7 +33,7 @@ jobs:
       - name: Restore Nix Store
         uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-release-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**', 'ditdah_e1/**', 'fpga/**', 'scripts/package_release.py') }}
+          primary-key: nix-release-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'ditdah_e1/**', 'fpga/**', 'scripts/package_release.py') }}
           restore-prefixes-first-match: nix-release-${{ runner.os }}-
           save: false
 

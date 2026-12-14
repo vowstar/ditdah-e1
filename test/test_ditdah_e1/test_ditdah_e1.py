@@ -390,9 +390,9 @@ def drive_axi_slave_idle(dut):
 
 
 def drive_irq_idle(dut):
-    dut.irq_software.value = 0
-    dut.irq_timer.value = 0
-    dut.irq_external.value = 0
+    dut.msip_lines.value = 0
+    dut.mtip_lines.value = 0
+    dut.meip_lines.value = 0
 
 
 async def start_core_without_axi_slave(dut):
@@ -2007,10 +2007,10 @@ async def interrupt_after_mstatus_csrrw_reports_aligned_csr_state(dut):
     }
     image = sparse_image((pc, pack_words([instr])) for pc, instr in program_by_pc.items())
     await start_core(dut, image)
-    dut.irq_software.value = 1
+    dut.msip_lines.value = 1
 
     traces = await with_timeout(collect_trace(dut, 7, max_cycles=200), 20, "us")
-    dut.irq_software.value = 0
+    dut.msip_lines.value = 0
 
     assert_trace(traces[4], 0x10, program_by_pc[0x10])
     assert traces[4]["mstatus_post_commit"] == MSTATUS_MPP | MSTATUS_MIE
@@ -2061,9 +2061,9 @@ async def wfi_sleeps_until_enabled_software_interrupt_and_mret_returns(dut):
         assert int(dut.status_sleep.value) == 1
         assert int(dut.axi_ar_valid.value) == 0
 
-    dut.irq_software.value = 1
+    dut.msip_lines.value = 1
     suffix = await with_timeout(collect_trace(dut, 3, max_cycles=200), 20, "us")
-    dut.irq_software.value = 0
+    dut.msip_lines.value = 0
     tail = await with_timeout(collect_trace(dut, 2, max_cycles=120), 20, "us")
 
     assert_trace(suffix[0], 0x14, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
@@ -2100,9 +2100,9 @@ async def wfi_sleeps_until_enabled_machine_timer_interrupt_and_mret_returns(dut)
         assert int(dut.status_sleep.value) == 1
         assert int(dut.axi_ar_valid.value) == 0
 
-    dut.irq_timer.value = 1
+    dut.mtip_lines.value = 1
     suffix = await with_timeout(collect_trace(dut, 3, max_cycles=200), 20, "us")
-    dut.irq_timer.value = 0
+    dut.mtip_lines.value = 0
     tail = await with_timeout(collect_trace(dut, 2, max_cycles=120), 20, "us")
 
     assert_trace(suffix[0], 0x18, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
@@ -2140,9 +2140,9 @@ async def wfi_sleeps_until_enabled_machine_external_interrupt_and_mret_returns(d
         assert int(dut.status_sleep.value) == 1
         assert int(dut.axi_ar_valid.value) == 0
 
-    dut.irq_external.value = 1
+    dut.meip_lines.value = 1
     suffix = await with_timeout(collect_trace(dut, 3, max_cycles=200), 20, "us")
-    dut.irq_external.value = 0
+    dut.meip_lines.value = 0
     tail = await with_timeout(collect_trace(dut, 2, max_cycles=120), 20, "us")
 
     assert_trace(suffix[0], 0x1C, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
@@ -2175,9 +2175,9 @@ async def wfi_wakes_without_trap_when_global_mie_is_clear(dut):
         assert int(dut.status_sleep.value) == 1
         assert int(dut.axi_ar_valid.value) == 0
 
-    dut.irq_software.value = 1
+    dut.msip_lines.value = 1
     suffix = await with_timeout(collect_trace(dut, 2, max_cycles=160), 20, "us")
-    dut.irq_software.value = 0
+    dut.msip_lines.value = 0
 
     assert_trace(suffix[0], 0x10, program_by_pc[0x10], rd=2, rd_wdata=1)
     assert_trace(suffix[1], 0x14, program_by_pc[0x14], trap=True, cause=2)
@@ -2202,9 +2202,9 @@ async def level_sensitive_interrupt_reenters_after_mret_if_source_stays_high(dut
     prefix = await with_timeout(collect_trace(dut, 5), 20, "us")
     assert_trace(prefix[4], 0x10, WFI)
 
-    dut.irq_software.value = 1
+    dut.msip_lines.value = 1
     traces = await with_timeout(collect_trace(dut, 6, max_cycles=240), 20, "us")
-    dut.irq_software.value = 0
+    dut.msip_lines.value = 0
 
     assert_trace(traces[0], 0x14, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
     assert_trace(traces[1], 0x40, program_by_pc[0x40], rd=3, rd_wdata=MCAUSE_IRQ_SOFTWARE)
@@ -2228,10 +2228,10 @@ async def timer_interrupt_redirects_through_direct_mtvec(dut):
     }
     image = sparse_image((pc, pack_words([instr])) for pc, instr in program_by_pc.items())
     await start_core(dut, image)
-    dut.irq_timer.value = 1
+    dut.mtip_lines.value = 1
 
     traces = await with_timeout(collect_trace(dut, 8, max_cycles=200), 20, "us")
-    dut.irq_timer.value = 0
+    dut.mtip_lines.value = 0
 
     assert_trace(traces[5], 0x14, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
     assert_trace(traces[6], 0x40, program_by_pc[0x40], rd=3, rd_wdata=MCAUSE_IRQ_TIMER)
@@ -2253,14 +2253,14 @@ async def external_interrupt_has_priority_over_software_and_timer(dut):
     }
     image = sparse_image((pc, pack_words([instr])) for pc, instr in program_by_pc.items())
     await start_core(dut, image)
-    dut.irq_software.value = 1
-    dut.irq_timer.value = 1
-    dut.irq_external.value = 1
+    dut.msip_lines.value = 1
+    dut.mtip_lines.value = 1
+    dut.meip_lines.value = 1
 
     traces = await with_timeout(collect_trace(dut, 9, max_cycles=240), 20, "us")
-    dut.irq_software.value = 0
-    dut.irq_timer.value = 0
-    dut.irq_external.value = 0
+    dut.msip_lines.value = 0
+    dut.mtip_lines.value = 0
+    dut.meip_lines.value = 0
 
     assert_trace(traces[6], 0x18, 0, length=0, trap=True, cause=INTERRUPT_CAUSE)
     assert_trace(traces[7], 0x40, program_by_pc[0x40], rd=3, rd_wdata=MCAUSE_IRQ_EXTERNAL)

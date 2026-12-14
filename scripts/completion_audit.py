@@ -273,7 +273,7 @@ def build_report():
         missing.extend([f"{item['name']}: {entry}" for entry in item["missing"]])
 
     return {
-        "objective": "Implement and sufficiently verify the RV32EC processor plan discussed in this thread.",
+        "objective": "Implement and verify the DitDah-E1 RV32EC processor.",
         "status": "complete" if all(item["passed"] for item in checklist) else "incomplete",
         "generated_unix": int(started),
         "checklist": checklist,

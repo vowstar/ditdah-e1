@@ -104,7 +104,7 @@ def test_release_cache_is_scoped_to_trusted_default_branch_updates():
 
     trigger = workflow[True]
     assert trigger["push"]["branches"] == ["main"]
-    assert {"flake.nix", "flake.lock", "nix/**", "ditdah_e1/**", "fpga/**", "scripts/package_release.py"}.issubset(trigger["push"]["paths"])
+    assert {"flake.nix", "flake.lock", "ditdah_e1/**", "fpga/**", "scripts/package_release.py"}.issubset(trigger["push"]["paths"])
     assert workflow["permissions"]["contents"] == "read"
     assert workflow["permissions"]["actions"] == "write"
 

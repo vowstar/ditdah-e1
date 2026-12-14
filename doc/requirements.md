@@ -48,19 +48,19 @@ into the single external AXI port. AXI channel signals must remain stable while
 
 Shared AXI port:
 
-- `axi_arvalid` requests a read at `axi_araddr`.
-- `axi_arready` accepts the read request.
-- `axi_rvalid` marks `axi_rdata` and `axi_rresp` valid.
-- `axi_rready` accepts the read response.
-- `axi_awvalid/axi_awready`, `axi_wvalid/axi_wready`, and
-  `axi_bvalid/axi_bready` carry writes.
-- `axi_wstrb` contains byte write enables.
-- `axi_arprot` is fixed to instruction access for fetch requests and data access
-  for load requests.
+- `axi_ar_valid` requests a read at `axi_ar_bits_addr`.
+- `axi_ar_ready` accepts the read request.
+- `axi_r_valid` marks `axi_r_bits_data` and `axi_r_bits_resp` valid.
+- `axi_r_ready` accepts the read response.
+- `axi_aw_valid`/`axi_aw_ready`, `axi_w_valid`/`axi_w_ready`, and
+  `axi_b_valid`/`axi_b_ready` carry writes.
+- `axi_w_bits_strb` contains byte write enables.
+- `axi_ar_bits_prot` is fixed to instruction access for fetch requests and data
+  access for load requests.
 - Load requests read the aligned 32-bit word containing the addressed byte or
   halfword. The core selects and extends the requested value internally.
 - Store requests write the aligned 32-bit word containing the addressed byte or
-  halfword and use `axi_wstrb` to select written lanes.
+  halfword and use `axi_w_bits_strb` to select written lanes.
 - Any accepted read or write response with a non-OKAY response code traps with
   `AXI_ERROR` and does not produce a normal architectural commit. A fetch
   response error traps at the current PC with instruction bits reported as zero.
@@ -85,8 +85,7 @@ The first machine-mode subset is intentionally small:
 - Implemented machine CSRs are `mstatus`, `mie`, `mip`, `mtvec`, `mscratch`,
   `mepc`, `mcause`, `mtval`, `mvendorid`, `marchid`, `mimpid`, `mhartid`, and
   `misa`.
-- `mtvec` direct mode is supported. Vectored mode is not required in this
-  phase.
+- `mtvec` direct mode is supported. Vectored mode is not implemented.
 - Interrupt inputs are machine software, machine timer, and machine external.
 - An interrupt may be taken between architectural instructions when its pending
   bit is individually enabled in `mie` and global `mstatus.MIE` is set.
@@ -105,9 +104,8 @@ The first machine-mode subset is intentionally small:
   takes the interrupt trap before fetching the following instruction.
 - If WFI wakes while global `mstatus.MIE` is clear, execution resumes at the
   post-WFI PC without taking an interrupt trap.
-- The WFI sleep decision is independent of PicoRV32 custom IRQ instructions.
-  DitDahE1 does not implement PicoRV32 `waitirq`, `retirq`, `maskirq`, `getq`,
-  `setq`, or `timer`.
+- WFI uses standard RISC-V interrupt enables only; no custom IRQ instructions
+  are implemented.
 
 ## Internal Fetch and Data Model
 
@@ -185,8 +183,8 @@ slice for RV32E plus RV32EC compressed integer instructions:
 
 - After reset, the core enters RUN state.
 - While RUN is active, the shared AXI read channel requests fetch words.
-- `axi_araddr` starts at `resetVector`.
-- `axi_araddr` is aligned to a 32-bit fetch word.
+- `axi_ar_bits_addr` starts at `resetVector`.
+- `axi_ar_bits_addr` is aligned to a 32-bit fetch word.
 - A selected compressed halfword increments PC by 2.
 - A selected 32-bit instruction increments PC by 4.
 - A 32-bit instruction starting in the upper halfword fetches the next aligned

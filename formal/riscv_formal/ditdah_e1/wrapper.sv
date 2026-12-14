@@ -9,13 +9,13 @@ module rvfi_wrapper (
 );
     (* keep *) `rvformal_rand_reg [31:0] axi_r_bits_data;
 `ifdef DITDAH_E1_RVFI_ENABLE_IRQ
-    (* keep *) `rvformal_rand_reg irq_software;
-    (* keep *) `rvformal_rand_reg irq_timer;
-    (* keep *) `rvformal_rand_reg irq_external;
+    (* keep *) `rvformal_rand_reg msip_lines;
+    (* keep *) `rvformal_rand_reg mtip_lines;
+    (* keep *) `rvformal_rand_reg meip_lines;
 `else
-    wire irq_software = 1'b0;
-    wire irq_timer = 1'b0;
-    wire irq_external = 1'b0;
+    wire msip_lines = 1'b0;
+    wire mtip_lines = 1'b0;
+    wire meip_lines = 1'b0;
 `endif
 
     wire        axi_aw_valid;
@@ -36,10 +36,10 @@ module rvfi_wrapper (
     wire        axi_r_valid;
     wire        axi_r_ready;
     wire [1:0]  axi_r_bits_resp;
-    wire        irq_pending;
     wire        status_trap;
     wire        status_busy;
     wire        status_sleep;
+    wire        status_irqPending;
     wire        trace_valid;
     wire [31:0] trace_pc;
     wire [31:0] trace_next_pc;
@@ -81,8 +81,8 @@ module rvfi_wrapper (
     wire [31:0] trace_irq_pending_mask;
 
     ditdah_e1_trace_top dut (
-        .clock(clock),
-        .reset(reset),
+        .clock_clock(clock),
+        .reset_reset(reset),
         .axi_aw_valid(axi_aw_valid),
         .axi_aw_bits_addr(axi_aw_bits_addr),
         .axi_aw_bits_prot(axi_aw_bits_prot),
@@ -102,13 +102,13 @@ module rvfi_wrapper (
         .axi_r_ready(axi_r_ready),
         .axi_r_bits_data(axi_r_bits_data),
         .axi_r_bits_resp(axi_r_bits_resp),
-        .irq_software(irq_software),
-        .irq_timer(irq_timer),
-        .irq_external(irq_external),
-        .irq_pending(irq_pending),
+        .msip_lines(msip_lines),
+        .mtip_lines(mtip_lines),
+        .meip_lines(meip_lines),
         .status_trap(status_trap),
         .status_busy(status_busy),
         .status_sleep(status_sleep),
+        .status_irqPending(status_irqPending),
         // The trace surface lives in the layer("DV") bind collateral. The
         // ditdah_e1_trace_top bridge (read via read_slang) resolves the probe
         // XMRs and re-exposes them as ports for the riscv-formal harness.
@@ -436,9 +436,9 @@ module rvfi_wrapper (
                 assert (trace_mstatus_post_commit[12:11] == 2'b11);
                 assert (trace_next_pc == trace_mepc);
             end
-            assert (trace_mip[3]  == irq_software);
-            assert (trace_mip[7]  == irq_timer);
-            assert (trace_mip[11] == irq_external);
+            assert (trace_mip[3]  == msip_lines);
+            assert (trace_mip[7]  == mtip_lines);
+            assert (trace_mip[11] == meip_lines);
             assert ((trace_mip & ~32'h0000_0888) == 32'd0);
             if (is_interrupt_entry) begin
                 assert (trace_mtval == 32'd0);
@@ -533,7 +533,7 @@ module rvfi_wrapper (
     always @(posedge clock) begin
         if (reset) begin
             wfi_wake_counter <= 4'd0;
-        end else if (status_sleep && irq_pending) begin
+        end else if (status_sleep && status_irqPending) begin
             wfi_wake_counter <= wfi_wake_counter + 4'd1;
         end else begin
             wfi_wake_counter <= 4'd0;

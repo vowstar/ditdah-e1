@@ -18,11 +18,11 @@ module DitDahE1RvfiLite;
     (* anyseq *) reg        axi_r_valid;
     (* anyseq *) reg [31:0] axi_r_bits_data;
     (* anyseq *) reg [1:0]  axi_r_bits_resp;
-    (* anyseq *) reg        irq_software;
-    (* anyseq *) reg        irq_timer;
-    (* anyseq *) reg        irq_external;
+    (* anyseq *) reg        msip_lines;
+    (* anyseq *) reg        mtip_lines;
+    (* anyseq *) reg        meip_lines;
 
-    wire        irq_pending;
+    wire        status_irqPending;
     wire        axi_aw_valid;
     wire [31:0] axi_aw_bits_addr;
     wire [2:0]  axi_aw_bits_prot;
@@ -65,8 +65,8 @@ module DitDahE1RvfiLite;
     // Trace ports are resolved from the DV layer bind collateral by the
     // ditdah_e1_trace_top bridge (read via read_slang).
     ditdah_e1_trace_top dut (
-        .clock(clock),
-        .reset(reset),
+        .clock_clock(clock),
+        .reset_reset(reset),
         .axi_aw_valid(axi_aw_valid),
         .axi_aw_bits_addr(axi_aw_bits_addr),
         .axi_aw_bits_prot(axi_aw_bits_prot),
@@ -86,13 +86,13 @@ module DitDahE1RvfiLite;
         .axi_r_ready(axi_r_ready),
         .axi_r_bits_data(axi_r_bits_data),
         .axi_r_bits_resp(axi_r_bits_resp),
-        .irq_software(irq_software),
-        .irq_timer(irq_timer),
-        .irq_external(irq_external),
-        .irq_pending(irq_pending),
+        .msip_lines(msip_lines),
+        .mtip_lines(mtip_lines),
+        .meip_lines(meip_lines),
         .status_trap(status_trap),
         .status_busy(status_busy),
         .status_sleep(status_sleep),
+        .status_irqPending(status_irqPending),
         .trace_valid(trace_valid),
         .trace_pc(trace_pc),
         .trace_next_pc(trace_next_pc),

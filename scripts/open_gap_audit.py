@@ -535,7 +535,7 @@ def audit_axi4():
     full_axi4_documented = "Full AXI4 burst or ID support, if a later integration requires it." in requirements
     current_subset_documented = (
         "single-beat AXI4-Lite compatible subset" in requirements
-        and "initial AXI verification target is protocol-level for the shared AXI-Lite" in verification
+        and "The AXI target is protocol-level." in verification
     )
     closed_out_of_scope = axi_lite_documented and full_axi4_documented and current_subset_documented
     evidence = [
@@ -722,15 +722,15 @@ def audit_compliance():
 
 def audit_certified_benchmarks():
     scores = load_json(REPO_ROOT / "result" / "bench" / "benchmark_scores.json")
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    open_gaps_doc = (REPO_ROOT / "doc" / "open_gaps.md").read_text(encoding="utf-8")
     verification = (REPO_ROOT / "doc" / "verification.md").read_text(encoding="utf-8")
-    readme_flat = " ".join(readme.split())
+    open_gaps_flat = " ".join(open_gaps_doc.split())
     verification_flat = " ".join(verification.split())
     score_pass = scores is not None and scores.get("status") == "pass"
     non_certified = scores is not None and scores.get("certification_status") == "not_certified_local_rtl_estimate"
     docs_state_non_certified = (
-        "not certified performance score runs" in readme_flat
-        and "does not prove certified CoreMark or Dhrystone scores" in verification_flat
+        "They are not certified scores." in open_gaps_flat
+        and "local RTL timing-marker estimate" in verification_flat
     )
     closed_non_certified = score_pass and non_certified and docs_state_non_certified
     evidence = [

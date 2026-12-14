@@ -7,7 +7,7 @@ import me.jiuyang.zaozi.*
 case class DitDahE1Parameter(
   resetVector: Int = 0,
   enableTrace: Boolean = false,
-  enableSva: Boolean = false,
+  enableFormalLayers: Boolean = false,
   enableJtag: Boolean = false,
   jtagIdcode: Long = 1L,
   enableC: Boolean = true,
@@ -28,6 +28,8 @@ case class DitDahE1Parameter(
 
   require(prefetchWindowBits == 0 || (prefetchWindowBits >= 3 && prefetchWindowBits <= 30),
     "prefetchWindowBits must be zero or between 3 and 30")
+  require(!enableFormalLayers || (prefetchWindowBits == 0 && !enableJtag),
+    "enableFormalLayers requires prefetchWindowBits == 0 and enableJtag == false")
 
   val xlen: Int = 32
   val registerCount: Int = 16

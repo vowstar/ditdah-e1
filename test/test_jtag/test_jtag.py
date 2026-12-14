@@ -362,9 +362,9 @@ async def test_jtag_debug_flow(dut):
     dut.jtag_tms.value = Immediate(1)
     dut.jtag_tdi.value = Immediate(0)
     dut.jtag_trstN.value = Immediate(0)
-    dut.irq_software.value = 0
-    dut.irq_timer.value = 0
-    dut.irq_external.value = 0
+    dut.msip_lines.value = 0
+    dut.mtip_lines.value = 0
+    dut.meip_lines.value = 0
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     await ClockCycles(dut.clk, 2)
 
@@ -445,7 +445,7 @@ async def test_jtag_debug_flow(dut):
     await abstract_write_register(dtm, CSR_DPC, 0x40)
     await abstract_write_register(dtm, CSR_MSTATUS, 1 << 3)
     await abstract_write_register(dtm, CSR_MIE, 1 << 7)
-    dut.irq_timer.value = 1
+    dut.mtip_lines.value = 1
     await abstract_write_register(dtm, CSR_DCSR, 1 << 2)
     await dtm.write(DM_CONTROL, DM_ACTIVE | DM_RESUME_REQ)
     await wait_status(dtm, STATUS_ALL_HALTED)
@@ -453,7 +453,7 @@ async def test_jtag_debug_flow(dut):
     assert stepped_dpc == 0x44
     dcsr = await abstract_read_register(dtm, CSR_DCSR)
     assert (dcsr >> 6) & 0x7 == 4
-    dut.irq_timer.value = 0
+    dut.mtip_lines.value = 0
     await abstract_write_register(dtm, CSR_MSTATUS, 0)
     await abstract_write_register(dtm, CSR_MIE, 0)
 
@@ -491,9 +491,9 @@ async def test_openocd_gdb_flow(dut):
     dut.jtag_tms.value = Immediate(1)
     dut.jtag_tdi.value = Immediate(0)
     dut.jtag_trstN.value = Immediate(1)
-    dut.irq_software.value = 0
-    dut.irq_timer.value = 0
-    dut.irq_external.value = 0
+    dut.msip_lines.value = 0
+    dut.mtip_lines.value = 0
+    dut.meip_lines.value = 0
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     await ClockCycles(dut.clk, 2)
 

@@ -1,10 +1,9 @@
 # DitDahE1 Memory Fault RVFI Contract
 
 This document defines the architectural behavior and RVFI reporting contract
-for DitDahE1 memory faults caused by AXI-Lite non-`OKAY` responses. The
+for DitDahE1 memory faults caused by AXI4-Lite non-`OKAY` responses. The
 contract matches what the YosysHQ riscv-formal `fault` and `bus_dmem_fault`
-property groups require, exposing the
-`riscv-formal/cores/nerv/nerv.sv`.
+property groups require.
 
 ## 1. Architectural behavior
 
@@ -14,8 +13,8 @@ traps to `mtvec` so software can observe and handle the failure.
 
 ### 1.1 Fetch fault (`mcause = 1`)
 
-Trigger: `axi_rresp != 2'b00` on an instruction-fetch read response
-(`axi_arprot[2] == 1`).
+Trigger: `axi_r_bits_resp != 2'b00` on an instruction-fetch read response
+(`axi_ar_bits_prot[2] == 1`).
 
 Effect at trap entry:
 
@@ -31,8 +30,8 @@ Effect at trap entry:
 
 ### 1.2 Load access fault (`mcause = 5`)
 
-Trigger: `axi_rresp != 2'b00` on a data-load read response
-(`axi_arprot[2] == 0`).
+Trigger: `axi_r_bits_resp != 2'b00` on a data-load read response
+(`axi_ar_bits_prot[2] == 0`).
 
 Effect at trap entry:
 
@@ -45,7 +44,7 @@ Effect at trap entry:
 
 ### 1.3 Store access fault (`mcause = 7`)
 
-Trigger: `axi_bresp != 2'b00` on a data-store write response.
+Trigger: `axi_b_bits_resp != 2'b00` on a data-store write response.
 
 Effect at trap entry:
 
@@ -79,15 +78,13 @@ and `rvfi_bus_dmem_fault_check` invariants.
 
 The live `rvfi_mem_rmask`/`rvfi_mem_wmask` must be 0 on the fault retire; the
 captured byte mask is preserved in the corresponding `*_fault_*mask` channel.
-This matches the NERV pattern at
-`riscv-formal/cores/nerv/nerv.sv:1236-1241`.
 
 ## 3. Bus-side contract
 
 The wrapper's bus event stream
 (`rvfi_bus_valid`, `rvfi_bus_addr`, `rvfi_bus_rmask`, `rvfi_bus_wmask`, ...)
-is derived from completed AXI-Lite transactions. When `axi_rresp` or
-`axi_bresp` reports a non-OKAY value, the bus event MUST still be reported,
+is derived from completed AXI4-Lite transactions. When `axi_r_bits_resp` or
+`axi_b_bits_resp` reports a non-OKAY value, the bus event MUST still be reported,
 because `bus_dmem_fault_check` relies on observing the faulting bus address.
 
 The wrapper does not need to add a separate fault flag to the bus stream;
@@ -106,7 +103,7 @@ the retire's `rvfi_mem_fault_rmask`/`rvfi_mem_fault_wmask`.
 - The state machine no longer enters the terminal `CoreState.TRAP` on AXI
   errors. Instead it enters `CoreState.IRQ`, which already performs the
   jump to `mtvec` plus the `rvfi_intr` shape for trap retires.
-- `io.trap` still pulses high in the cycle the trap is reported; it remains
+- `status_trap` still pulses high in the cycle the trap is reported; it remains
   a one-cycle handshake rather than a halt indicator.
 
 ## 5. Software-observable behavior

@@ -22,7 +22,8 @@ make verify-compliance     # Sail-driven compliance signature gate
 make test-jtag             # direct JTAG and OpenOCD/GDB flows
 make formal              # AXI, trap, and quiescence bounded proofs
 make formal-jtag           # JTAG DTM and DM bounded proofs
-make verify-commercial     # unbounded proof of the layer("DV") SVA
+make build-formal-layers   # separated Formal/{Assume,Safety,Cover,Liveness} SVA
+make test-syntheke         # Syntheke protocol negotiation and SoC simulation
 make verify-signoff        # local CPU/JTAG campaign + coverage + gap audit
 make audit-gaps            # write result/verification/open_gaps.{json,md}
 make audit-trace-config    # audit all trace and JTAG combinations
@@ -56,7 +57,7 @@ use `--minimal --c --trace`. JTAG ports and logic require `enableJtag=true`.
   narrow what they see: the instruction models run on non-trapping,
   non-interrupted retirements under per-format x0-x15 register constraints,
   CSR persistence assumes no trap or MRET between write and read, and
-  liveness excludes WFI. Those cases are proven unbounded in the SVA layer.
+  liveness excludes WFI. Those cases are encoded in the Formal SVA layers.
 - Compliance signature gate: every test under `test/compliance/tests/`
   compiles for RV32E, runs on Sail to produce a reference signature, and
   matches the DUT's AXI-RAM signature word for word.
@@ -79,7 +80,7 @@ use `--minimal --c --trace`. JTAG ports and logic require `enableJtag=true`.
 | `result/axi/` | AXI backpressure stress |
 | `result/formal/rvfi/rvfi.json` | riscv-formal RV32EC implemented profile |
 | `result/formal/jtag/jtag.json` | JTAG DTM and DM bounded proofs |
-| `result/formal/commercial/` | unbounded FPV verdicts and cover reachability |
+| `result/formal-layers/formal/` | separated Formal-layer SVA collateral |
 | `result/iss/` | Spike + Sail differential |
 | `result/riscv_dv/riscv_dv.json` | RISCV-DV regression |
 | `result/compliance/compliance.json` | compliance signature gate |
@@ -98,23 +99,19 @@ python3 scripts/run_bench_sim.py --isa rv32e_zba_zmmul --pipelined-reads --omit-
   --coremark-iterations 1 --dhrystone-runs 100 --frequency-mhz 500 --bench-dir result/bench-default
 ```
 
-## Local SVA
+## Formal Layers
 
-`ditdah_e1/src/DitDahE1Sva.scala` states 38 assertions and 19 covers inside
-`layer("DV")`, so they reach `result/sva/DitDahE1_DV.sv` as SVA and the
-production module stays assertion-free. They cover AXI stability and
+`ditdah_e1/src/DitDahE1Sva.scala` emits 2 assumptions, 37 safety assertions,
+1 liveness assertion, and 19 covers into separated
+`Formal/{Assume,Safety,Cover,Liveness}` layers via `make build-formal-layers`.
+The production module stays assertion-free and simulation filelists never load
+`layers-*Formal*.sv`. Properties cover AXI4-Lite stability and
 single-outstanding behaviour, bus faults, sleep quiescence, RV32E register
-range, trap entry and MRET CSR transitions, interrupt cause priority, WARL
-legalization, and WFI wake. Every antecedent carries a reachability cover.
+range, trap entry, MRET, interrupt priority, WARL legalization, and WFI wake.
 
-`make verify-commercial` proves all 38 without a depth bound on JasperGold and
-VC Formal, and fails the run if any declared property goes unreported or any
-antecedent is unreachable. The SymbiYosys targets build without the SVA,
-because yosys-slang rejects the per-atom clocking firtool emits.
-
-Proven is not sufficient, and nothing here measures whether these 38 would
-catch a design fault. No target reports the mutation coverage of the property
-set, so its reach over the design is unmeasured and no figure is published.
+Auxiliary open-source SymbiYosys targets (`make formal`, `make verify-rvfi`,
+`make formal-jtag`) build without Formal SVA layers because `yosys-slang` does
+not parse per-atom clocked SVA. Property mutation coverage is unmeasured.
 
 ## RVFI Wrapper
 

@@ -13,7 +13,8 @@ import trace_config_audit  # noqa: E402
 
 TRACE_HEADER = """
 module DitDahE1(
-  input clock,
+  input clock_clock,
+  input reset_reset,
   output trace_valid,
   output [31:0] trace_pc,
   output [31:0] trace_next_pc,
@@ -45,7 +46,8 @@ endmodule
 
 NO_TRACE_HEADER = """
 module DitDahE1(
-  input clock,
+  input clock_clock,
+  input reset_reset,
   output trap
 );
 endmodule
@@ -54,7 +56,8 @@ endmodule
 
 JTAG_HEADER = """
 module DitDahE1(
-  input clock,
+  input clock_clock,
+  input reset_reset,
   input jtag_tck,
   input jtag_tms,
   input jtag_tdi,
@@ -94,7 +97,8 @@ def test_clean_main_module_passes_both_builds():
 def test_main_module_rejects_internal_trace_state():
     verilog = """
 module DitDahE1(
-  input clock,
+  input clock_clock,
+  input reset_reset,
   output trap
 );
   reg traceValidReg;
@@ -110,7 +114,8 @@ endmodule
 def test_header_rejects_direct_rvfi_ports():
     verilog = """
 module DitDahE1(
-  input clock,
+  input clock_clock,
+  input reset_reset,
   output rvfi_valid
 );
 endmodule

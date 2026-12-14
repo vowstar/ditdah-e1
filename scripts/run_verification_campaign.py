@@ -60,6 +60,16 @@ CI_SMOKE_STEPS = SMOKE_STEPS[:4]
 
 RTL_MATRIX_STEPS = [
     Step(
+        "syntheke_soc",
+        ["make", "test-syntheke"],
+        "Run Syntheke protocol negotiation, negative controls, formal-layer separation, and SoC Verilator test.",
+    ),
+    Step(
+        "formal_layers_build",
+        ["make", "build-formal-layers"],
+        "Emit separated Formal/{Assume,Safety,Cover,Liveness} SVA collateral.",
+    ),
+    Step(
         "formal_safety",
         ["python3", "scripts/run_formal.py", "--depth", "24"],
         "Run local Yosys SMTBMC safety checks over the generated RTL and formal harness.",

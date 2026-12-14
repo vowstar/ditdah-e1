@@ -20,7 +20,6 @@ The architectural state is:
 - `pc`: current instruction PC.
 - `x[0..15]`: RV32E integer register file.
 - minimal M-mode CSRs for trap and interrupt handling.
-- fatal trap state for terminal AXI response errors.
 - sleep state entered by WFI.
 
 Microarchitectural state may include:
@@ -58,10 +57,10 @@ instructions can start at either halfword.
 
 The IF stage fetches aligned 32-bit words through the shared AXI read channel:
 
-- `axi_araddr` is the aligned word address.
-- `axi_arvalid` stays asserted until `axi_arready`.
-- `axi_arprot` marks fetch requests as instruction accesses.
-- `axi_rready` accepts one 32-bit response for the accepted request.
+- `axi_ar_bits_addr` is the aligned word address.
+- `axi_ar_valid` stays asserted until `axi_ar_ready`.
+- `axi_ar_bits_prot` marks fetch requests as instruction accesses.
+- `axi_r_ready` accepts one 32-bit response for the accepted request.
 - `pc[1]` selects the lower or upper halfword.
 - If the selected halfword has low bits not equal to `2'b11`, the instruction is
   16 bits and advances PC by 2.
@@ -114,15 +113,14 @@ relevant AXI address and data handshakes complete.
 All initial load/store AXI accesses are single aligned 32-bit word transfers:
 
 - byte and halfword loads read the containing word and select lanes internally;
-- byte and halfword stores drive `axi_wstrb` for the affected byte lanes;
+- byte and halfword stores drive `axi_w_bits_strb` for the affected byte lanes;
 - store address and data channels may be accepted independently, but the
   instruction commits only after the write response;
 - load instructions commit only after the read response.
 
-Non-OKAY AXI responses are terminal errors in the initial halt-on-trap model.
-Fetch, load, and store response errors emit one trapping trace item with the
-AXI error trap cause. Load response errors suppress register writeback, and
-store response errors suppress the normal store commit trace.
+Fetch, load, and store non-OKAY AXI responses trap as recoverable access faults
+per `doc/memory_fault_contract.md`, suppressing register writeback on faulting
+loads and normal store commit on faulting stores.
 
 Misaligned access policy:
 
@@ -140,11 +138,11 @@ returns to `mepc` and restores `mstatus.MIE` from `mstatus.MPIE`.
 AXI non-OKAY response errors are recoverable RISC-V access faults per
 `doc/memory_fault_contract.md`. The core writes `mcause` (1 for fetch, 5 for
 load, 7 for store), `mtval`, `mepc`, updates `mstatus`, redirects `pc` to
-`mtvec`, and pulses `trap` for one cycle. The handler may `MRET` back to
+`mtvec`, and pulses `status_trap` for one cycle. The handler may `MRET` back to
 `mepc`.
 
 WFI commits, advances `pc` to the following instruction, enters sleep, deasserts
-`core_busy`, asserts the sleep output, and stops issuing fetch requests until an
+`status_busy`, asserts `status_sleep`, and stops issuing fetch requests until an
 individually enabled interrupt is pending. If global `mstatus.MIE` is set on
 wake, the core takes the interrupt trap before fetching the following
 instruction.
@@ -182,10 +180,7 @@ TDO changes on falling TCK edges. `jtag_tdoEnable` enables the pad driver during
 
 ## Trace Equivalence Boundary
 
-RTL and reference model equivalence is architectural trace equivalence. A trace
-item is emitted for each committed or trapping instruction. The initial trace
-schema is defined in `doc/verification.md`.
-
-The current Zaozi RTL connects these pins for RV32E 32-bit instructions and the
-RV32EC compressed integer subset. The same interface must be kept stable as
-JSONL trace extraction and ISS comparison are added.
+RTL and reference model equivalence is architectural trace equivalence. In
+verification builds (`--trace`), the `DV` layer emits one trace item for each
+committed or trapping instruction, consumed by cocotb, JSONL trace comparison,
+RVFI-lite, and riscv-formal.

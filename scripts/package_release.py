@@ -111,7 +111,12 @@ def read_filelist(variant_dir):
         entry = Path(fields[0])
         if entry.is_absolute() or ".." in entry.parts or entry.suffix != ".sv":
             raise ReleaseError(f"unsafe RTL path in filelist.f: {entry}")
-        if entry.name.endswith("_DV.sv") or entry.name.startswith(("layers-", "ref_")):
+        if (
+            entry.name.endswith("_DV.sv")
+            or "_Formal" in entry.name
+            or "-Formal" in entry.name
+            or entry.name.startswith(("layers-", "ref_"))
+        ):
             raise ReleaseError(f"verification collateral is not releasable: {entry}")
         if entry in entries:
             raise ReleaseError(f"duplicate RTL path in filelist.f: {entry}")
@@ -140,7 +145,7 @@ def audit_variant(input_dir, variant):
     standard = variant.name != "minimal"
     required_config = {
         "enableTrace": False,
-        "enableSva": False,
+        "enableFormalLayers": False,
         "enableJtag": variant.enable_jtag,
         "enableC": variant.name in ("compressed", "full"),
         "enableZba": standard,

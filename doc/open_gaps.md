@@ -43,10 +43,10 @@ one fails `csrc_any_{mstatus,mepc,mcause,mtval}`, because
 
 ## Unbounded Proof
 
-`make verify-commercial` proves 38 `layer("DV")` assertions without a depth
-bound on JasperGold and VC Formal, with a reachability cover per antecedent.
-They include the trap-entry, MRET, interrupt-priority and WFI-wake cases those
-assumptions exclude, plus the single-outstanding AXI model `wrapper.sv` needs.
+`make build-formal-layers` emits 38 assertions (37 safety, 1 liveness),
+2 AXI4-Lite assumptions, and 19 reachability covers into separated
+`Formal/{Assume,Safety,Cover,Liveness}` SVA layers covering trap entry, MRET,
+interrupt priority, WFI wake, and single-outstanding AXI behavior.
 
 ## Full AXI4
 

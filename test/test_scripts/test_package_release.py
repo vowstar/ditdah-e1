@@ -24,7 +24,7 @@ def write_variant(root, name, enable_jtag, trace=False, leaked_path=False):
     config = {
         "enableJtag": enable_jtag,
         "enableTrace": trace,
-        "enableSva": False,
+        "enableFormalLayers": False,
         "enableC": name in ("compressed", "full"),
         "enableZba": name != "minimal",
         "enableZmmul": name != "minimal",
@@ -177,10 +177,14 @@ def test_package_release_rejects_source_locations(tmp_path):
         )
 
 
-def test_package_release_rejects_verification_collateral(tmp_path):
+@pytest.mark.parametrize(
+    "collateral",
+    ["DitDahE1_DV.sv", "DitDahE1_Formal.sv", "layers-DitDahE1-Formal-Safety.sv"],
+)
+def test_package_release_rejects_verification_collateral(tmp_path, collateral):
     input_dir, license_path = release_fixture(tmp_path)
     (input_dir / "standard" / "filelist.f").write_text(
-        "DitDahE1.sv\nDitDahE1_DV.sv\n", encoding="utf-8"
+        f"DitDahE1.sv\n{collateral}\n", encoding="utf-8"
     )
 
     with pytest.raises(package_release.ReleaseError, match="verification collateral"):
@@ -240,6 +244,7 @@ def test_failed_repackage_preserves_previous_assets(tmp_path):
 
 @pytest.mark.parametrize("name,key,value", [
     ("standard", "enableC", True),
+    ("standard", "enableFormalLayers", True),
     ("compressed", "enableC", False),
     ("full", "enableZifencei", False),
     ("full", "enableJtag", False),

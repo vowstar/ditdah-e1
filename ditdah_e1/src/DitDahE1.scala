@@ -30,8 +30,8 @@ object DitDahE1Module
     val axiAr = io.axi.ar
     val axiR  = io.axi.r
 
-    given ClockScope = ClockScope.posedge(io.clock)
-    given ResetScope = ResetScope.syncActiveHigh(io.reset)
+    given ClockScope = ClockScope.posedge(io.clock.clock)
+    given ResetScope = ResetScope.syncActiveHigh(io.reset.reset)
 
     val debugDtm = Option.when(parameter.enableJtag)(DitDahE1JtagDtm.instantiate(parameter))
     val debugModule = Option.when(parameter.enableJtag)(DitDahE1DebugModule.instantiate(parameter))
@@ -40,15 +40,15 @@ object DitDahE1Module
       val dtm = debugDtm.get
       val dm  = debugModule.get
       dtm.io.tck := jtag.tck
-      dtm.io.reset := io.reset
+      dtm.io.reset := io.reset.reset
       dtm.io.tms := jtag.tms
       dtm.io.tdi := jtag.tdi
       dtm.io.trstN := jtag.trstN
       jtag.tdo := dtm.io.tdo
       jtag.tdoEnable := dtm.io.tdoEnable
 
-      dm.io.clock := io.clock
-      dm.io.reset := io.reset
+      dm.io.clock := io.clock.clock
+      dm.io.reset := io.reset.reset
       dm.io.requestToggle := dtm.io.requestToggle
       dm.io.requestAddr := dtm.io.requestAddr
       dm.io.requestData := dtm.io.requestData
@@ -87,8 +87,8 @@ object DitDahE1Module
     val csrMtval         = RegInit(0.U(parameter.xlen))
     val trapEventReg       = RegInit(false.B)
     val gpr = DitDahE1Gpr.instantiate(parameter)
-    gpr.io.clock := io.clock
-    gpr.io.reset := io.reset
+    gpr.io.clock := io.clock.clock
+    gpr.io.reset := io.reset.reset
     gpr.io.raddr1 := 0.U(5)
     gpr.io.raddr2 := 0.U(5)
     gpr.io.raddr3 := 0.U(5)
@@ -529,9 +529,9 @@ object DitDahE1Module
     )
 
     irqMip := (
-      io.irq.software.?(8.U(parameter.xlen), 0.U(parameter.xlen)) +
-      io.irq.timer.?(0x80.U(parameter.xlen), 0.U(parameter.xlen)) +
-      io.irq.external.?(0x800.U(parameter.xlen), 0.U(parameter.xlen))
+      io.msip.lines.asBits.bit(0).?(8.U(parameter.xlen), 0.U(parameter.xlen)) +
+      io.mtip.lines.asBits.bit(0).?(0x80.U(parameter.xlen), 0.U(parameter.xlen)) +
+      io.meip.lines.asBits.bit(0).?(0x800.U(parameter.xlen), 0.U(parameter.xlen))
     ).asBits.bits(parameter.xlen - 1, 0)
     irqEnabledMask := (csrMie & irqMip).bits(parameter.xlen - 1, 0)
     irqSoftwareEnabled := irqEnabledMask.bit(CsrBits.IRQ_SOFTWARE)
@@ -1072,10 +1072,10 @@ object DitDahE1Module
     }
     axiR.ready  := prefetchAccepts | loadAcceptsResponse | fetchAcceptsResponse
 
-    io.irq.pending := irqIndividuallyPending
-    io.status.trap      := stateTrap | trapEventReg
-    io.status.busy := stateRun | stateStraddle | stateLoad | stateStore | stateIrq
-    io.status.sleep := stateSleep
+    io.status.trap       := stateTrap | trapEventReg
+    io.status.busy       := stateRun | stateStraddle | stateLoad | stateStore | stateIrq
+    io.status.sleep      := stateSleep
+    io.status.irqPending := irqIndividuallyPending
 
     when(stateReset) {
       state := CoreState.RUN.U(3)
@@ -1702,32 +1702,53 @@ object DitDahE1Module
       probe.trace_mip     <== traceMipWire
       probe.trace_mcause  <== traceMcauseWire
 
-      // yosys-slang rejects the per-atom clocking firtool emits for these, so
-      // the SymbiYosys flow builds without them and the commercial engines
-      // build with --sva.
-      if parameter.enableSva then
-        DitDahE1Sva(
-          parameter,
-          io,
-          DitDahE1TraceRefs(
-            valid = traceValidReg,
-            trap = traceTrapReg,
-            trapCause = traceTrapCauseReg,
-            rdWe = traceRdWeReg,
-            pc = tracePcReg,
-            nextPc = traceNextPcReg,
-            instr = traceInstrReg,
-            rs1Addr = traceRs1AddrReg,
-            rs2Addr = traceRs2AddrReg,
-            preTrapMstatus = tracePreTrapMstatusReg,
-            postCommitMstatus = tracePostCommitMstatusReg,
-            irqPendingMask = traceIrqPendingMaskReg,
-            mstatus = traceMstatusWire,
-            mie = traceMieWire,
-            mtvec = traceMtvecWire,
-            mepc = traceMepcWire,
-            mtval = traceMtvalWire,
-            mip = traceMipWire,
-            mcause = traceMcauseWire
-          )
+    if parameter.enableFormalLayers then
+      DitDahE1Formal(
+        parameter,
+        io,
+        DitDahE1FormalCoreSignals(
+          stateReset = stateReset,
+          stateRun = stateRun,
+          stateStraddle = stateStraddle,
+          stateSleep = stateSleep,
+          stateIrq = stateIrq,
+          pc = pc,
+          execNextPc = execNextPc,
+          trapVector = trapVector,
+          instrReady = instrReady,
+          straddled32 = straddled32,
+          selectedInstr = selectedInstr,
+          straddledInstr = straddledInstr,
+          commitEntersMem = commitEntersMem,
+          commitNonMem = commitNonMem,
+          execWaitsForMem = execWaitsForMem,
+          execTrap = execTrap,
+          execTrapCause = execTrapCause,
+          execWriteRd = execWriteRd,
+          execUsesRs1 = execUsesRs1,
+          execUsesRs2 = execUsesRs2,
+          rs1Index = rs1Index,
+          rs2Index = rs2Index,
+          memPcReg = memPcReg,
+          memNextPcReg = memNextPcReg,
+          memInstrReg = memInstrReg,
+          memRdReg = memRdReg,
+          fetchResponseError = fetchResponseError,
+          loadResponseOk = loadResponseOk,
+          loadResponseError = loadResponseError,
+          storeResponseOk = storeResponseOk,
+          storeResponseError = storeResponseError,
+          csrMstatus = csrMstatus,
+          csrMie = csrMie,
+          csrMtvec = csrMtvec,
+          csrMepc = csrMepc,
+          csrMtval = csrMtval,
+          csrMcause = csrMcause,
+          irqMip = irqMip,
+          irqTrapPending = irqTrapPending,
+          irqEnabledMask = irqEnabledMask,
+          postCommitMstatus = postCommitMstatus,
+          postCommitIrqTrapPending = postCommitIrqTrapPending,
+          postCommitIrqEnabledMask = postCommitIrqEnabledMask
         )
+      )

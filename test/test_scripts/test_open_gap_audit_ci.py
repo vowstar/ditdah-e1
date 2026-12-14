@@ -109,3 +109,18 @@ def test_audit_ci_rejects_remote_evidence_from_stale_head(tmp_path, monkeypatch)
     assert gap["closed"] is False
     assert "Remote CI evidence was not collected for the current git HEAD." in gap["missing"]
     assert "Remote smoke evidence does not match the current git HEAD." in gap["missing"]
+
+
+def test_audit_axi4_and_benchmarks_match_repository_docs():
+    axi_gap = open_gap_audit.audit_axi4()
+    assert axi_gap["status"] == "closed_out_of_scope"
+    assert axi_gap["closed"] is True
+    assert axi_gap["missing"] == []
+
+    bench_gap = open_gap_audit.audit_certified_benchmarks()
+    docs_flag = next(
+        entry["docs_state_non_certified"]
+        for entry in bench_gap["evidence"]
+        if isinstance(entry, dict) and "docs_state_non_certified" in entry
+    )
+    assert docs_flag is True

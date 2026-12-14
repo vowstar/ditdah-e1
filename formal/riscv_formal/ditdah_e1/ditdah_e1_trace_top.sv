@@ -9,8 +9,8 @@
 `include "ref_DitDahE1.sv"
 
 module ditdah_e1_trace_top (
-    input         clock,
-    input         reset,
+    input         clock_clock,
+    input         reset_reset,
     output        axi_aw_valid,
     output [31:0] axi_aw_bits_addr,
     output [2:0]  axi_aw_bits_prot,
@@ -30,13 +30,13 @@ module ditdah_e1_trace_top (
     output        axi_r_ready,
     input  [31:0] axi_r_bits_data,
     input  [1:0]  axi_r_bits_resp,
-    input         irq_software,
-    input         irq_timer,
-    input         irq_external,
-    output        irq_pending,
+    input         msip_lines,
+    input         mtip_lines,
+    input         meip_lines,
     output        status_trap,
     output        status_busy,
     output        status_sleep,
+    output        status_irqPending,
     output        trace_valid,
     output [31:0] trace_pc,
     output [31:0] trace_next_pc,
@@ -76,8 +76,8 @@ module ditdah_e1_trace_top (
     output [31:0] trace_irq_pending_mask
 );
     DitDahE1 dut (
-        .clock        (clock),
-        .reset        (reset),
+        .clock_clock  (clock_clock),
+        .reset_reset  (reset_reset),
         .axi_aw_valid  (axi_aw_valid),
         .axi_aw_bits_addr   (axi_aw_bits_addr),
         .axi_aw_bits_prot   (axi_aw_bits_prot),
@@ -97,13 +97,13 @@ module ditdah_e1_trace_top (
         .axi_r_ready   (axi_r_ready),
         .axi_r_bits_data    (axi_r_bits_data),
         .axi_r_bits_resp    (axi_r_bits_resp),
-        .irq_software (irq_software),
-        .irq_timer    (irq_timer),
-        .irq_external (irq_external),
-        .irq_pending  (irq_pending),
+        .msip_lines   (msip_lines),
+        .mtip_lines   (mtip_lines),
+        .meip_lines   (meip_lines),
         .status_trap         (status_trap),
         .status_busy    (status_busy),
-        .status_sleep   (status_sleep)
+        .status_sleep   (status_sleep),
+        .status_irqPending(status_irqPending)
     );
 
     assign trace_valid           = dut.`ref_DitDahE1_trace_valid;

@@ -26,13 +26,13 @@ module test_jtag;
     reg  [31:0] axi_r_bits_data;
     reg  [1:0]  axi_r_bits_resp;
 
-    reg  irq_software;
-    reg  irq_timer;
-    reg  irq_external;
-    wire irq_pending;
+    reg  msip_lines;
+    reg  mtip_lines;
+    reg  meip_lines;
     wire status_trap;
     wire status_busy;
     wire status_sleep;
+    wire status_irqPending;
 
     reg  jtag_tck;
     reg  jtag_tms;
@@ -52,9 +52,9 @@ module test_jtag;
         axi_r_valid = 1'b0;
         axi_r_bits_data = 32'b0;
         axi_r_bits_resp = 2'b00;
-        irq_software = 1'b0;
-        irq_timer = 1'b0;
-        irq_external = 1'b0;
+        msip_lines = 1'b0;
+        mtip_lines = 1'b0;
+        meip_lines = 1'b0;
         jtag_tck = 1'b0;
         jtag_tms = 1'b1;
         jtag_tdi = 1'b0;
@@ -62,8 +62,8 @@ module test_jtag;
     end
 
     DitDahE1 u_ditdah_e1 (
-        .clock               (clk),
-        .reset               (reset),
+        .clock_clock         (clk),
+        .reset_reset         (reset),
         .axi_aw_valid        (axi_aw_valid),
         .axi_aw_bits_addr    (axi_aw_bits_addr),
         .axi_aw_bits_prot    (axi_aw_bits_prot),
@@ -83,13 +83,13 @@ module test_jtag;
         .axi_r_ready         (axi_r_ready),
         .axi_r_bits_data     (axi_r_bits_data),
         .axi_r_bits_resp     (axi_r_bits_resp),
-        .irq_software        (irq_software),
-        .irq_timer           (irq_timer),
-        .irq_external        (irq_external),
-        .irq_pending         (irq_pending),
+        .msip_lines          (msip_lines),
+        .mtip_lines          (mtip_lines),
+        .meip_lines          (meip_lines),
         .status_trap         (status_trap),
         .status_busy         (status_busy),
         .status_sleep        (status_sleep),
+        .status_irqPending   (status_irqPending),
         .jtag_tck            (jtag_tck),
         .jtag_tms            (jtag_tms),
         .jtag_tdi            (jtag_tdi),

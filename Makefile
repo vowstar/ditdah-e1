@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 # SPDX-License-Identifier: MIT
 
-.PHONY: audit-ci-action-refs audit-ci-github-auth audit-ci-publish-readiness audit-ci-remote audit-ci-remote-preflight audit-completion audit-gaps audit-jtag-ppa audit-tools audit-trace-config build build-jtag build-trace bench bench-score ci-remote-closure ci-remote-dispatch ci-remote-publish coverage formal formal-jtag package-release verify-commercial build-sva signoff-coverage test test-jtag test-model test-isa test-scripts test-isa-rtl verify verify-ci-smoke verify-compliance verify-iss verify-riscv-dv verify-rvfi verify-rvfi-lite verify-sail-highmem verify-sail-matrix verify-sail-smoke verify-smoke verify-rtl verify-signoff verify-spike-highmem verify-spike-rv32e-strict verify-spike-smoke verify-spike-matrix clean
+.PHONY: audit-ci-action-refs audit-ci-github-auth audit-ci-publish-readiness audit-ci-remote audit-ci-remote-preflight audit-completion audit-gaps audit-jtag-ppa audit-tools audit-trace-config build build-formal-layers build-jtag build-syntheke build-trace bench bench-score ci-remote-closure ci-remote-dispatch ci-remote-publish coverage formal formal-jtag package-release signoff-coverage test test-jtag test-model test-isa test-scripts test-syntheke test-isa-rtl verify verify-ci-smoke verify-compliance verify-iss verify-riscv-dv verify-rvfi verify-rvfi-lite verify-sail-highmem verify-sail-matrix verify-sail-smoke verify-smoke verify-rtl verify-signoff verify-spike-highmem verify-spike-rv32e-strict verify-spike-smoke verify-spike-matrix clean
 
 BENCH_FREQ_MHZ ?= 100
 BENCH_COREMARK_ITERATIONS ?= 200
@@ -14,7 +14,6 @@ CI_REMOTE_ARGS ?=
 CI_REMOTE_DISPATCH_ARGS ?= --profiles smoke ci-evidence --wait
 CI_REMOTE_CLOSURE_ARGS ?=
 CI_REMOTE_PUBLISH_ARGS ?=
-COMMERCIAL_FORMAL_ARGS ?=
 RELEASE_TAG ?= $(shell git describe --tags --exact-match 2>/dev/null)
 
 audit-tools:
@@ -69,6 +68,9 @@ build-rv32ec-trace:
 build-jtag:
 	OUTPUT_DIR=result/jtag build-ditdah-e1 --no-trace --jtag
 
+build-syntheke:
+	build-ditdah-e1-syntheke --profile standard --output result/syntheke
+
 package-release:
 	@test -n "$(RELEASE_TAG)" || (echo "RELEASE_TAG is required" >&2; exit 2)
 	nix build .#release-inputs --out-link result/release-inputs
@@ -96,15 +98,10 @@ formal: build-rv32ec-trace
 formal-jtag: build-jtag
 	python3 scripts/run_jtag_formal.py --depth 32
 
-# Its own output tree: the SVA firtool emits is not parseable by read_slang,
-# so it must never land in result/ where the SymbiYosys flows look.
-build-sva:
-	OUTPUT_DIR=$(CURDIR)/result/sva build-ditdah-e1 --minimal --c --trace --sva
-
-# Unbounded proof on a licensed engine. Kept out of verify-signoff because CI
-# has no license. Skips clean when no engine is reachable.
-verify-commercial: build-sva
-	python3 scripts/run_commercial_formal.py --out-dir result/formal/commercial $(COMMERCIAL_FORMAL_ARGS)
+# Emits separated Formal/{Assume,Safety,Cover,Liveness} SVA collateral into
+# result/formal-layers/formal/ while keeping the core RTL clean.
+build-formal-layers:
+	OUTPUT_DIR=$(CURDIR)/result/formal-layers build-ditdah-e1 --minimal --c --no-trace --formal-layers
 
 verify-rvfi-lite: build-rv32ec-trace
 	python3 scripts/run_rvfi_lite.py --depth 24
@@ -130,6 +127,9 @@ test-isa:
 
 test-scripts:
 	python3 -m pytest test/test_scripts
+
+test-syntheke:
+	python3 -m pytest test/test_syntheke
 
 test-jtag: build-jtag
 	$(MAKE) -C test/test_jtag
@@ -176,7 +176,7 @@ test-isa-rtl: test-isa build-rv32ec-trace
 	python3 scripts/rv32ec_isa_regress.py --out-dir result/isa
 	python3 scripts/run_rtl_isa_matrix.py --isa-dir result/isa --out-dir result/rtl_trace/isa_artifacts
 
-test: test-model test-isa test-scripts bench build-rv32ec-trace
+test: test-model test-isa test-scripts test-syntheke build-formal-layers bench build-rv32ec-trace
 	$(MAKE) -C test/test_ditdah_e1
 
 verify:
