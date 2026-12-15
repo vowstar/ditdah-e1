@@ -274,7 +274,7 @@ object DitDahE1DebugModule
                   commandError := AbstractCommandError.NOT_SUPPORTED.U(3)
                 }.otherwise {
                   when(io.requestData.asBits.bit(17)) {
-                    when(!io.hartHalted) {
+                    when(!io.hartHalted | resumeReqReg) {
                       commandError := AbstractCommandError.HALT_OR_RESUME.U(3)
                     }.otherwise {
                       abstractBusy := true.B
@@ -298,7 +298,7 @@ object DitDahE1DebugModule
                   ) {
                     commandError := AbstractCommandError.NOT_SUPPORTED.U(3)
                   }.otherwise {
-                    when(!io.hartHalted) {
+                    when(!io.hartHalted | resumeReqReg) {
                       commandError := AbstractCommandError.HALT_OR_RESUME.U(3)
                     }.otherwise {
                       abstractBusy := true.B
@@ -338,3 +338,171 @@ object DitDahE1DebugModule
     io.abstractSize := abstractSizeReg
     io.abstractData := abstractDataReg
     io.abstractAddress := abstractAddressReg
+
+    DitDahE1Formal.assume(parameter):
+      val seenA = RegInit(false.B)
+      val reqInFlight = RegInit(false.B)
+      val prevReqToggleA = RegInit(false.B)
+      val prevRespToggleA = RegInit(false.B)
+      val prevReqAddrA = RegInit(0.U(7))
+      val prevReqDataA = RegInit(0.U(32))
+      val prevReqOpA = RegInit(0.U(2))
+      val reqToggledA = seenA & (io.requestToggle =/= prevReqToggleA)
+      val respToggledA = seenA & (io.responseToggle =/= prevRespToggleA)
+      seenA := true.B
+      prevReqToggleA := io.requestToggle
+      prevRespToggleA := io.responseToggle
+      prevReqAddrA := io.requestAddr
+      prevReqDataA := io.requestData
+      prevReqOpA := io.requestOp
+      when(reqToggledA) { reqInFlight := true.B }
+      when(respToggledA) { reqInFlight := false.B }
+
+      DitDahE1Formal.assumeActive(!(io.hartHalted & io.hartRunning), "dm_assume_hart_mutex")
+      DitDahE1Formal.assumeActive(!io.abstractDone | abstractBusy, "dm_assume_abstract_done_only_when_busy")
+      DitDahE1Formal.assumeActive(io.abstractError =/= 6.U(3), "dm_assume_abstract_err_not_reserved")
+      DitDahE1Formal.assumeActive(
+        !(seenA & (io.requestToggle === prevReqToggleA)) | (
+          (io.requestAddr === prevReqAddrA) &
+            (io.requestData === prevReqDataA) &
+            (io.requestOp === prevReqOpA)
+        ),
+        "dm_assume_dmi_req_stable"
+      )
+      DitDahE1Formal.assumeActive(
+        !reqToggledA | (!reqInFlight & ((io.requestOp === 1.U(2)) | (io.requestOp === 2.U(2)))),
+        "dm_assume_dmi_one_in_flight"
+      )
+
+    DitDahE1Formal.safety(parameter):
+      val prevSysReset = RegInit(true.B)
+      val prevRespToggle = RegInit(false.B)
+      val prevRespAddr = RegInit(0.U(7))
+      val prevRespData = RegInit(0.U(32))
+      val prevRespOp = RegInit(0.U(2))
+      val prevReqSync = RegInit(false.B)
+      val prevReqSeen = RegInit(false.B)
+      val prevReqAddr = RegInit(0.U(7))
+      val prevHartHalted = RegInit(false.B)
+      val prevAbstractBusy = RegInit(false.B)
+      val prevAbstractDone = RegInit(false.B)
+      val prevAbstractValid = RegInit(false.B)
+      val prevResumeReq = RegInit(false.B)
+      val prevCmdErr = RegInit(0.U(3))
+
+      prevSysReset := false.B
+      prevRespToggle := io.responseToggle
+      prevRespAddr := io.responseAddr
+      prevRespData := io.responseData
+      prevRespOp := io.responseOp
+      prevReqSync := requestToggleSync
+      prevReqSeen := requestToggleSeen
+      prevReqAddr := io.requestAddr
+      prevHartHalted := io.hartHalted
+      prevAbstractBusy := abstractBusy
+      prevAbstractDone := io.abstractDone
+      prevAbstractValid := io.abstractValid
+      prevResumeReq := io.resumeReq
+      prevCmdErr := commandError
+
+      val seen = !prevSysReset
+      val respToggled = io.responseToggle =/= prevRespToggle
+
+      DitDahE1Formal.assertActive(
+        !prevSysReset | (
+          !dmactive & !io.haltReq & !io.resumeReq & !io.resetReq & !io.haltOnResetReq &
+            !io.abstractValid & !abstractBusy & (commandError === 0.U(3)) &
+            (io.responseOp === DmiOp.SUCCESS.U(2))
+        ),
+        "dm_reset_outputs_clean"
+      )
+      DitDahE1Formal.assertActive(
+        !seen | (respToggled === (prevReqSync =/= prevReqSeen)),
+        "dm_dmi_resp_toggle_exact"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & !respToggled) | (
+          (io.responseAddr === prevRespAddr) &
+            (io.responseData === prevRespData) &
+            (io.responseOp === prevRespOp)
+        ),
+        "dm_dmi_resp_stable"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & respToggled) | (io.responseAddr === prevReqAddr),
+        "dm_dmi_resp_addr_matches"
+      )
+      DitDahE1Formal.assertActive(io.responseOp === DmiOp.SUCCESS.U(2), "dm_dmi_resp_op_success")
+
+      DitDahE1Formal.assertActive(
+        dmactive | (
+          !io.haltReq & !io.resumeReq & !io.resetReq & !io.haltOnResetReq &
+            !io.abstractValid & !abstractBusy & (commandError === 0.U(3))
+        ),
+        "dm_inactive_outputs_quiescent"
+      )
+      DitDahE1Formal.assertActive(
+        !(io.haltReq | io.resumeReq | io.resetReq | io.haltOnResetReq) | dmactive,
+        "dm_ctrl_reqs_require_dmactive"
+      )
+      DitDahE1Formal.assertActive(!(io.haltReq & io.resumeReq), "dm_halt_resume_mutex")
+      DitDahE1Formal.assertActive(!(seen & io.resumeReq) | prevHartHalted, "dm_resume_requires_halted")
+      DitDahE1Formal.assertActive(
+        !(seen & io.resumeReq & prevResumeReq) | (prevReqSync =/= prevReqSeen),
+        "dm_resume_pulse_on_dmi"
+      )
+
+      DitDahE1Formal.assertActive(
+        !io.abstractValid | (dmactive & abstractBusy),
+        "dm_abstract_valid_requires_active_busy"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & io.abstractValid) | prevHartHalted,
+        "dm_abstract_valid_requires_halted"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & io.abstractValid & prevAbstractValid),
+        "dm_abstract_valid_single_cycle"
+      )
+      DitDahE1Formal.assertActive(
+        !io.abstractValid | (
+          (io.abstractCmdType === AbstractCommandType.ACCESS_REGISTER.U(2)) |
+            (io.abstractCmdType === AbstractCommandType.ACCESS_MEMORY.U(2))
+        ),
+        "dm_abstract_cmd_type_legal"
+      )
+      DitDahE1Formal.assertActive(
+        !io.abstractValid | (io.abstractSize <= 2.U(3)),
+        "dm_abstract_size_legal"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & prevAbstractBusy & prevAbstractDone) | !abstractBusy,
+        "dm_abstract_done_clears_busy"
+      )
+      DitDahE1Formal.assertActive(
+        !(seen & (commandError === 6.U(3))) | ((prevCmdErr === 7.U(3)) | (prevCmdErr === 6.U(3))),
+        "dm_cmderr_reserved_never_hw_set"
+      )
+
+    DitDahE1Formal.cover(parameter):
+      val seenC = RegInit(false.B)
+      val prevRespToggleC = RegInit(false.B)
+      seenC := true.B
+      prevRespToggleC := io.responseToggle
+      DitDahE1Formal.coverActive(io.haltReq, "dm_cover_halt_req")
+      DitDahE1Formal.coverActive(io.resumeReq, "dm_cover_resume_req")
+      DitDahE1Formal.coverActive(io.resetReq, "dm_cover_reset_req")
+      DitDahE1Formal.coverActive(
+        io.abstractValid & (io.abstractCmdType === AbstractCommandType.ACCESS_REGISTER.U(2)),
+        "dm_cover_abstract_reg"
+      )
+      DitDahE1Formal.coverActive(
+        io.abstractValid & (io.abstractCmdType === AbstractCommandType.ACCESS_MEMORY.U(2)),
+        "dm_cover_abstract_mem"
+      )
+      DitDahE1Formal.coverActive(commandError === AbstractCommandError.BUSY.U(3), "dm_cover_cmderr_busy")
+      DitDahE1Formal.coverActive(
+        commandError === AbstractCommandError.HALT_OR_RESUME.U(3),
+        "dm_cover_cmderr_halt_resume"
+      )
+      DitDahE1Formal.coverActive(seenC & (io.responseToggle =/= prevRespToggleC), "dm_cover_dmi_response")

@@ -72,7 +72,7 @@ RTL_MATRIX_STEPS = [
     Step(
         "formal_safety",
         ["python3", "scripts/run_formal.py", "--depth", "24"],
-        "Run local Yosys SMTBMC safety checks over the generated RTL and formal harness.",
+        "Run yosys-slang SymbiYosys safety, cover, and mutation checks over the embedded Formal layers.",
     ),
     Step(
         "rvfi_lite",
@@ -131,6 +131,11 @@ FULL_STEPS = [
 SIGNOFF_STEPS = [
     Step("default_profile", ["make", "test-default"], "Check the default instruction alignment, traps and multiply."),
     Step("compressed_profile", ["make", "test-compressed"], "Check compressed execution, multiply and prefetch."),
+    Step("zcb_profile", ["make", "test-zcb"], "Check Zcb compressed instructions with Zmmul enabled."),
+    Step("zcb_nozmmul_profile", ["make", "test-zcb-nozmmul"], "Check Zcb compressed instructions without Zmmul."),
+    Step("pmp4_profile", ["make", "test-pmp4"], "Check 4-entry PMP lock, TOR/NA4/NAPOT, and fault handling."),
+    Step("c_pmp4_profile", ["make", "test-c-pmp4"], "Check compressed fetch and straddle interaction with 4-entry PMP."),
+    Step("pmp8_profile", ["make", "test-pmp8"], "Check 8-entry PMP configuration and priority enforcement."),
     Step("full_profile", ["make", "test-full"], "Check compressed execution and FENCE.I with debug enabled."),
     Step("minimal_profile", ["make", "test-rv32e"], "Check the shipping minimal profile and illegal encodings."),
     Step(
@@ -292,6 +297,11 @@ SIGNOFF_STEPS = [
         "jtag_formal",
         ["python3", "scripts/run_jtag_formal.py", "--depth", "32"],
         "Prove JTAG DTM and debug module protocol invariants.",
+    ),
+    Step(
+        "formal_layers_sby",
+        ["make", "formal-layers"],
+        "Run yosys-slang SymbiYosys prove, cover, and mutation controls across core profiles, PMP, JTAG/DM, and AXI4-Lite router.",
     ),
     Step(
         "jtag_cocotb",

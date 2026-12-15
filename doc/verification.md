@@ -20,7 +20,8 @@ make verify-iss            # composite Spike + Sail external ISS closure
 make verify-riscv-dv       # constrained-random programs vs reference trace
 make verify-compliance     # Sail-driven compliance signature gate
 make test-jtag             # direct JTAG and OpenOCD/GDB flows
-make formal              # AXI, trap, and quiescence bounded proofs
+make formal                # AXI, trap, and quiescence formal checks
+make formal-layers         # SBY prove, cover, and mutations over Formal layers
 make formal-jtag           # JTAG DTM and DM bounded proofs
 make build-formal-layers   # separated Formal/{Assume,Safety,Cover,Liveness} SVA
 make test-syntheke         # Syntheke protocol negotiation and SoC simulation
@@ -101,17 +102,12 @@ python3 scripts/run_bench_sim.py --isa rv32e_zba_zmmul --pipelined-reads --omit-
 
 ## Formal Layers
 
-`ditdah_e1/src/DitDahE1Sva.scala` emits 2 assumptions, 37 safety assertions,
-1 liveness assertion, and 19 covers into separated
-`Formal/{Assume,Safety,Cover,Liveness}` layers via `make build-formal-layers`.
-The production module stays assertion-free and simulation filelists never load
-`layers-*Formal*.sv`. Properties cover AXI4-Lite stability and
-single-outstanding behaviour, bus faults, sleep quiescence, RV32E register
-range, trap entry, MRET, interrupt priority, WARL legalization, and WFI wake.
-
-Auxiliary open-source SymbiYosys targets (`make formal`, `make verify-rvfi`,
-`make formal-jtag`) build without Formal SVA layers because `yosys-slang` does
-not parse per-atom clocked SVA. Property mutation coverage is unmeasured.
+Embedded `Formal/{Assume,Safety,Cover,Liveness}` SVA layers instrument the core,
+PMP, JTAG DTM, Debug Module, and AXI4-Lite router while keeping production RTL
+and simulation filelists assertion-free. `make formal-layers` runs `yosys-slang`
+SymbiYosys prove, cover, and RTL negative mutation controls across core profiles
+(`default`, `prefetch`, `pmp4`, `zcb`, `jtag`), standalone units, and the routed
+Syntheke SoC. `Formal/Liveness` carries the unbounded WFI wake property.
 
 ## RVFI Wrapper
 

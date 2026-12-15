@@ -30,8 +30,6 @@ case class DitDahE1Parameter(
 
   require(prefetchWindowBits == 0 || (prefetchWindowBits >= 3 && prefetchWindowBits <= 30),
     "prefetchWindowBits must be zero or between 3 and 30")
-  require(!enableFormalLayers || (prefetchWindowBits == 0 && !enableJtag),
-    "enableFormalLayers requires prefetchWindowBits == 0 and enableJtag == false")
   require(!enableZcb || enableC, "enableZcb requires enableC")
   require(Set(0, 4, 8).contains(pmpEntries), "pmpEntries must be 0, 4, or 8")
 

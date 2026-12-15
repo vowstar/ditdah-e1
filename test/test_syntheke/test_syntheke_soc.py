@@ -204,22 +204,27 @@ def test_syntheke_formal_layers_are_separated_from_sim_rtl(tmp_path):
             assert (formal_dir / entry).is_file(), f"missing {entry}"
 
 
-@pytest.mark.parametrize("profile", ["standard", "jtag"])
-def test_formal_layers_rejects_prefetch_or_jtag(tmp_path, profile):
-    result = run_cmd(
+@pytest.mark.parametrize("profile", ["standard", "jtag", "routed"])
+def test_formal_layers_supports_prefetch_jtag_and_routed(tmp_path, profile):
+    out_dir = tmp_path / profile
+    build = run_cmd(
         [
-            "syntheke-ditdah-e1",
+            "build-ditdah-e1-syntheke",
             "--profile",
             profile,
             "--formal-layers",
-            "--mode",
-            "negotiate",
             "--output",
-            str(tmp_path / profile),
+            str(out_dir),
         ]
     )
-    assert result.returncode != 0, result.stdout
-    assert "enableFormalLayers requires prefetchWindowBits == 0 and enableJtag == false" in result.stdout
+    assert build.returncode == 0, build.stdout
+    formal_dir = out_dir / "rtl" / "formal"
+    assert (formal_dir / "DitDahE1_Formal_Safety.sv").is_file()
+    if profile == "jtag":
+        assert (formal_dir / "DitDahE1JtagDtm_Formal_Safety.sv").is_file()
+        assert (formal_dir / "DitDahE1DebugModule_Formal_Safety.sv").is_file()
+    if profile == "routed":
+        assert (formal_dir / "DitDahE1AxiLiteRouter_Formal_Safety.sv").is_file()
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,8 @@ import java.lang.foreign.Arena
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 class DitDahE1DebugLayers(parameter: DitDahE1Parameter) extends LayerInterface(parameter):
-  def layers = Seq.empty
+  def layers =
+    if parameter.enableFormalLayers then Seq(DitDahE1LayerSchema.formalLayer) else Seq.empty
 
 class DitDahE1DebugProbe(parameter: DitDahE1Parameter)
     extends DVBundle[DitDahE1Parameter, DitDahE1DebugLayers](parameter)

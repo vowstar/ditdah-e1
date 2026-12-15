@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 # SPDX-License-Identifier: MIT
 
-.PHONY: audit-ci-action-refs audit-ci-github-auth audit-ci-publish-readiness audit-ci-remote audit-ci-remote-preflight audit-completion audit-gaps audit-jtag-ppa audit-tools audit-trace-config build build-formal-layers build-jtag build-syntheke build-trace bench bench-score ci-remote-closure ci-remote-dispatch ci-remote-publish coverage formal formal-jtag package-release signoff-coverage test test-jtag test-model test-isa test-scripts test-syntheke test-isa-rtl verify verify-ci-smoke verify-compliance verify-iss verify-riscv-dv verify-rvfi verify-rvfi-lite verify-sail-highmem verify-sail-matrix verify-sail-smoke verify-smoke verify-rtl verify-signoff verify-spike-highmem verify-spike-rv32e-strict verify-spike-smoke verify-spike-matrix clean
+.PHONY: audit-ci-action-refs audit-ci-github-auth audit-ci-publish-readiness audit-ci-remote audit-ci-remote-preflight audit-completion audit-gaps audit-jtag-ppa audit-tools audit-trace-config build build-formal-layers build-jtag build-syntheke build-trace bench bench-score ci-remote-closure ci-remote-dispatch ci-remote-publish coverage formal formal-jtag formal-layers package-release signoff-coverage test test-jtag test-model test-isa test-scripts test-syntheke test-isa-rtl verify verify-ci-smoke verify-compliance verify-iss verify-riscv-dv verify-rvfi verify-rvfi-lite verify-sail-highmem verify-sail-matrix verify-sail-smoke verify-smoke verify-rtl verify-signoff verify-spike-highmem verify-spike-rv32e-strict verify-spike-smoke verify-spike-matrix clean
 
 BENCH_FREQ_MHZ ?= 100
 BENCH_COREMARK_ITERATIONS ?= 200
@@ -92,8 +92,11 @@ bench-score: build
 coverage:
 	python3 scripts/rv32ec_coverage.py --out-dir result/coverage
 
-formal: build-rv32ec-trace
+formal:
 	python3 scripts/run_formal.py --depth 24
+
+formal-layers:
+	python3 scripts/formal_layers_sby.py --suite all --out-dir result/formal/layers
 
 formal-jtag: build-jtag
 	python3 scripts/run_jtag_formal.py --depth 32

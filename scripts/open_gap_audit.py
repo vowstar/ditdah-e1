@@ -330,7 +330,8 @@ def audit_rvfi():
     symbiyosys_available = tool_capability(tool_report, "symbiyosys_available")
     evidence = [
         artifact("result/verification/tool_availability.json", tool_report is not None),
-        artifact("formal/ditdah_e1_safety.sv"),
+        artifact("ditdah_e1/src/DitDahE1Sva.scala"),
+        artifact("scripts/formal_layers_sby.py"),
         artifact("formal/ditdah_e1_rvfi_lite.sv", has_rvfi_lite_file),
         artifact("formal/riscv_formal/ditdah_e1/wrapper.sv", has_riscv_formal_wrapper),
         artifact("formal/riscv_formal/ditdah_e1/checks.cfg", has_riscv_formal_cfg),

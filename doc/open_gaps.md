@@ -43,10 +43,10 @@ one fails `csrc_any_{mstatus,mepc,mcause,mtval}`, because
 
 ## Unbounded Proof
 
-`make build-formal-layers` emits 38 assertions (37 safety, 1 liveness),
-2 AXI4-Lite assumptions, and 19 reachability covers into separated
-`Formal/{Assume,Safety,Cover,Liveness}` SVA layers covering trap entry, MRET,
-interrupt priority, WFI wake, and single-outstanding AXI behavior.
+Embedded `Formal/{Assume,Safety,Cover,Liveness}` SVA layers cover the core
+(default, prefetch, PMP, Zcb, JTAG), JTAG DTM, Debug Module, and AXI4-Lite
+router. `make formal-layers` verifies safety, reachability covers, and RTL
+negative mutation controls via `yosys-slang` SymbiYosys.
 
 ## Full AXI4
 

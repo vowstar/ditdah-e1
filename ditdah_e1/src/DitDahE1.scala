@@ -409,7 +409,9 @@ object DitDahE1Module
       stateIrq: Referable[Bool],
       stateDebug: Referable[Bool],
       debugResetReq: Referable[Bool],
+      debugResetNow: Referable[Bool],
       debugHaltReq: Referable[Bool],
+      fetchArStalled: Referable[Bool],
       commitNow: Referable[Bool],
       isFence: Referable[Bool],
       fetchArFire: Referable[Bool],
@@ -485,7 +487,7 @@ object DitDahE1Module
     val nextPrefetchAddr = (base ## nextOffset ## 0.B(2)).asUInt
     val nextPrefetchPmpDeny = pmpCheckDeny(nextPrefetchAddr, isExec = true, isWrite = false.B, pmpStateOpt, parameter)
     val claim = hit & pending
-    val chain = (claim | (held & hit & !suppressHeldChain)) & !lastWord & !nextPrefetchPmpDeny
+    val chain = (claim | (held & hit & !suppressHeldChain)) & !lastWord & !nextPrefetchPmpDeny & !debugResetReq
     prefetchClaim := claim
     val issued = offer & axiArReady
     val canReceive = (pending | issued) & (specFirst | (!fetchOutstanding & !memOutstanding))
@@ -501,8 +503,8 @@ object DitDahE1Module
     prefetchBusy := offer
     prefetchAddress := (base ## chain.?(nextOffset, offset) ## 0.B(2)).asUInt
     prefetchAccepts := canReceive
-    val irqEarlyFetchAr = stateIrq & !fetchOutstanding & !fetchPmpDeny & !debugHaltReq & !offer
-    fetchArValid := (!reused & !fetchPmpDeny & fetchRequest & !fetchOutstanding & !offer & !held & !(pending & hit)) | irqEarlyFetchAr
+    val irqEarlyFetchAr = stateIrq & !fetchOutstanding & !fetchPmpDeny & ((!debugHaltReq & !debugResetReq) | fetchArStalled) & !offer
+    fetchArValid := (!reused & !fetchPmpDeny & fetchRequest & !fetchOutstanding & !offer & !(held & hit) & !(pending & hit)) | irqEarlyFetchAr
     fetchResponseFire := (fetchAcceptsResponse & axiRValid) | served | reused
     fetchResponseError := (fetchAcceptsResponse & axiRValid & (axiRResp =/= 0.U(2))) | (served & fault)
     when(held & hit) { instrRdata := data }
@@ -511,7 +513,7 @@ object DitDahE1Module
       when(held & !hit & fetchRequest & !reused) { held := false.B }
       when(fetchArFire) {
         held := false.B
-        when(inWindow & !lastWord & !nextPrefetchPmpDeny & !stateIrq & !suppressPrefetchOffer & (!pending | receive)) {
+        when(inWindow & !lastWord & !nextPrefetchPmpDeny & !stateIrq & !suppressPrefetchOffer & !debugResetReq & (!pending | receive)) {
           offset := nextOffset
           offer := true.B
           stale := false.B
@@ -522,7 +524,7 @@ object DitDahE1Module
         pending := true.B
       }
       when(receive) {
-        val holdReceive = !hit & !stale & !fetchArFire
+        val holdReceive = !hit & !stale & !fetchArValid
         pending := false.B
         held := holdReceive
         when(holdReceive) {
@@ -544,6 +546,12 @@ object DitDahE1Module
         held := false.B
         stale := true.B
       }
+      if parameter.enableJtag then
+        when(debugResetNow) {
+          specFirst := false.B
+          held := false.B
+          stale := false.B
+        }
     }
 
   def architecture(parameter: DitDahE1Parameter) =
@@ -630,6 +638,7 @@ object DitDahE1Module
     val debugResumeAck = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugResetAck = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugResetActive = Option.when(parameter.enableJtag)(RegInit(false.B))
+    val debugResetPending = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugAbstractDone = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugAbstractError = Option.when(parameter.enableJtag)(RegInit(AbstractCommandError.NONE.U(3)))
     val debugAbstractRdata = Option.when(parameter.enableJtag)(RegInit(0.U(parameter.xlen)))
@@ -641,6 +650,7 @@ object DitDahE1Module
     val debugMemOutstanding = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugMemAwDone = Option.when(parameter.enableJtag)(RegInit(false.B))
     val debugMemWDone = Option.when(parameter.enableJtag)(RegInit(false.B))
+    val fetchArStalled = Option.when(parameter.enableJtag)(RegInit(false.B))
 
     val stateReset        = Wire(Bool())
     val stateRun          = Wire(Bool())
@@ -823,7 +833,7 @@ object DitDahE1Module
       stateDebug := state === CoreState.DEBUG.U(3)
       debugHaltReq := dm.io.haltReq
       debugResumeReq := dm.io.resumeReq
-      debugResetReq := dm.io.resetReq
+      debugResetReq := dm.io.resetReq | debugResetPending.get
       debugHaltOnResetReq := dm.io.haltOnResetReq
       debugResumeAck.get := false.B
       debugResetAck.get := false.B
@@ -839,9 +849,10 @@ object DitDahE1Module
     pcHalfwordHigh := (if parameter.enableC then pc.asBits.bit(1) else false.B)
     pcFetchAddr := (pc.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
 
+    val fetchArStalledSignal = fetchArStalled.getOrElse(false.B)
     fetchRequest := stateRun | stateStraddle
     if parameter.enableJtag then
-      fetchRequest := (stateRun | stateStraddle) & !debugHaltReq
+      fetchRequest := (stateRun | stateStraddle) & ((!debugHaltReq & !debugResetReq) | fetchArStalledSignal)
     val fetchPmpDeny = pmpCheckDeny(instrAddr, isExec = true, isWrite = false.B, pmpStateOpt, parameter)
     val fetchPmpFault = fetchRequest & !fetchOutstanding & fetchPmpDeny
     val fetchFaultTval = stateStraddle.?(pcPlus2, pc)
@@ -851,7 +862,7 @@ object DitDahE1Module
     suppressPrefetchOffer := false.B
     val suppressHeldChain = Wire(Bool())
     suppressHeldChain := false.B
-    val irqEarlyFetchAr = stateIrq & !fetchOutstanding & !fetchPmpDeny & !debugHaltReq
+    val irqEarlyFetchAr = stateIrq & !fetchOutstanding & !fetchPmpDeny & ((!debugHaltReq & !debugResetReq) | fetchArStalledSignal)
     fetchArValid := (fetchRequest & !fetchOutstanding & !fetchPmpDeny) | irqEarlyFetchAr
     fetchArFire := fetchArValid & axiAr.ready
     fetchAcceptsResponse := !stateIrq & (fetchOutstanding | fetchArFire)
@@ -876,6 +887,19 @@ object DitDahE1Module
     prefetchAddress := 0.U(32)
     prefetchAccepts := false.B
     prefetchDraining := false.B
+    val debugBusIdle =
+      if parameter.enableJtag then
+        !fetchOutstanding &
+        !fetchArStalledSignal &
+        !stateLoad &
+        !stateStore &
+        !memOutstanding &
+        !storeAwDone &
+        !storeWDone &
+        !prefetchDraining &
+        !debugMemBusy.get
+      else true.B
+    val debugResetNow = if parameter.enableJtag then debugResetReq & debugBusIdle else false.B
     val coreWake = irqIndividuallyPending | debugHaltReq | debugResetReq
     val coreSleeping = stateSleep & !coreWake & !prefetchDraining
     if parameter.prefetchWindowBits > 0 then
@@ -895,7 +919,9 @@ object DitDahE1Module
         stateIrq,
         stateDebug,
         debugResetReq,
+        debugResetNow,
         debugHaltReq,
+        fetchArStalledSignal,
         commitNow,
         isFence,
         fetchArFire,
@@ -960,7 +986,7 @@ object DitDahE1Module
 
     commitNow := (stateStraddle & instrReady) | (stateRun & instrReady & !straddled32)
     if parameter.enableJtag then
-      commitNow := ((stateStraddle & instrReady) | (stateRun & instrReady & !straddled32)) & !debugHaltReq
+      commitNow := ((stateStraddle & instrReady) | (stateRun & instrReady & !straddled32)) & !debugHaltReq & !debugResetReq
     commitInstr := stateStraddle.?(straddledInstr, selectedInstr)
     commitLen := stateStraddle.?(4.U(3), instrCompressed.?(2.U(3), 4.U(3)))
     commitCompressed := commitLen === 2.U(3)
@@ -1095,29 +1121,7 @@ object DitDahE1Module
     }
     csrIllegal := isCsr & (!csrValid | (funct3 === 4.B(3)) | (csrWriteEnable & csrReadOnly))
 
-    imm12 := (decodedInstr.bit(31).?(0xfffff.B(20), 0.B(20)) ## decodedInstr.bits(31, 20)).asUInt
-    immS := (
-      decodedInstr.bit(31).?(0xfffff.B(20), 0.B(20)) ##
-      decodedInstr.bits(31, 25) ##
-      decodedInstr.bits(11, 7)
-    ).asUInt
-    immB := (
-      decodedInstr.bit(31).?(0x7ffff.B(19), 0.B(19)) ##
-      decodedInstr.bits(31, 31) ##
-      decodedInstr.bits(7, 7) ##
-      decodedInstr.bits(30, 25) ##
-      decodedInstr.bits(11, 8) ##
-      0.B(1)
-    ).asUInt
-    immJ := (
-      decodedInstr.bit(31).?(0x7ff.B(11), 0.B(11)) ##
-      decodedInstr.bits(31, 31) ##
-      decodedInstr.bits(19, 12) ##
-      decodedInstr.bits(20, 20) ##
-      decodedInstr.bits(30, 21) ##
-      0.B(1)
-    ).asUInt
-    upperImm := (decodedInstr.bits(31, 12) ## 0.B(12)).asUInt
+    connectImmediateDecode(decodedInstr, imm12, immS, immB, immJ, upperImm)
     val isAluAddSub = (isAluImm & (funct3 === 0.B(3))) | (isAluReg & (funct3 === 0.B(3)))
     val isAluCmp    = (isAluImm | isAluReg) & ((funct3 === 2.B(3)) | (funct3 === 3.B(3)))
     val isShiftAdd  = if parameter.enableZba then
@@ -1180,28 +1184,26 @@ object DitDahE1Module
     )
     rs2Shamt := rs2Data.asBits.bits(4, 0).asUInt
 
-    // Single operand-isolated 32-bit barrel shifter (handles SLL/SRL/SRA imm & reg).
-    val isShift    = (isAluImm | isAluReg) & ((funct3 === 1.B(3)) | (funct3 === 5.B(3)))
-    val shiftLeft  = funct3 === 1.B(3)
-    val shiftArith = funct7.bit(5)
-    val shiftAmt   = isShift.?(isAluReg.?(rs2Shamt, shamt), 0.U(5))
-    val shiftIn    = isShift.?(shiftLeft.?(reverseBits32(rs1Data.asBits), rs1Data.asBits), 0.B(32))
-    val shiftSign  = shiftArith & !shiftLeft & shiftIn.bit(31)
-    val shiftRaw   = ((shiftSign.asBits ## shiftIn).asSInt >> shiftAmt).asBits.bits(31, 0)
-    val shiftResult = shiftLeft.?(reverseBits32(shiftRaw), shiftRaw).asUInt
-
-    // Shared operand-isolated bitwise logic unit (XOR/OR/AND imm & reg).
-    val isAluLogic = (isAluImm | isAluReg) & ((funct3 === 4.B(3)) | (funct3 === 6.B(3)) | (funct3 === 7.B(3)))
-    val logicA = isAluLogic.?(rs1Data.asBits, 0.B(parameter.xlen))
-    val logicB = isAluLogic.?(isAluReg.?(rs2Data.asBits, imm12.asBits), 0.B(parameter.xlen))
+    val isShift     = Wire(Bool())
+    val shiftResult = Wire(UInt(parameter.xlen))
+    val isAluLogic  = Wire(Bool())
     val logicResult = Wire(UInt(parameter.xlen))
-    logicResult := (logicA & logicB).bits(parameter.xlen - 1, 0).asUInt
-    when(funct3 === 4.B(3)) {
-      logicResult := (logicA ^ logicB).bits(parameter.xlen - 1, 0).asUInt
-    }
-    when(funct3 === 6.B(3)) {
-      logicResult := (logicA | logicB).bits(parameter.xlen - 1, 0).asUInt
-    }
+    connectShiftLogic(
+      parameter,
+      isAluImm,
+      isAluReg,
+      funct3,
+      funct7,
+      shamt,
+      rs2Shamt,
+      rs1Data,
+      rs2Data,
+      imm12,
+      isShift,
+      shiftResult,
+      isAluLogic,
+      logicResult
+    )
 
     isLui    := opcode === 0x37.B(7)
     isAuipc  := opcode === 0x17.B(7)
@@ -1511,13 +1513,17 @@ object DitDahE1Module
       }
 
       when(stateSleep & !debugHaltReq) {
-        when(irqIndividuallyPending) {
+        when(debugResetReq) {
           state := CoreState.RUN.U(3)
-          when(irqTrapPending) {
-            // Fast WFI interrupt wake: jump directly to trapVector with zero IRQ bubble cycle.
-            pc := trapVector
-            trapEventReg := true.B
-            irqCauseReg := irqCause
+        }.otherwise {
+          when(irqIndividuallyPending) {
+            state := CoreState.RUN.U(3)
+            when(irqTrapPending) {
+              // Fast WFI interrupt wake: jump directly to trapVector with zero IRQ bubble cycle.
+              pc := trapVector
+              trapEventReg := true.B
+              irqCauseReg := irqCause
+            }
           }
         }
       }
@@ -1555,7 +1561,7 @@ object DitDahE1Module
         gpr.io.waddr := memRdReg5.asUInt
         gpr.io.wdata := loadWdata.asUInt
 
-        when(irqTrapPending) {
+        when(irqTrapPending & !debugResetReq) {
           pc := trapVector
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
@@ -1570,7 +1576,7 @@ object DitDahE1Module
         pc       := memNextPc
         state    := CoreState.RUN.U(3)
 
-        when(irqTrapPending) {
+        when(irqTrapPending & !debugResetReq) {
           pc := trapVector
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
@@ -1578,7 +1584,7 @@ object DitDahE1Module
       }
 
       when(stateStraddle) {
-        when(instrReady) {
+        when(instrReady & !debugHaltReq & !debugResetReq) {
           instrReg := straddledInstr
           fetched  := true.B
           when(!execWaitsForMem) {
@@ -1587,7 +1593,7 @@ object DitDahE1Module
           }
         }
       }.otherwise {
-        when(stateRun & instrReady) {
+        when(stateRun & instrReady & !debugHaltReq & !debugResetReq) {
           when(straddled32) {
             straddleLowHalfword := instrRdata.bits(31, 16)
             state := CoreState.STRADDLE.U(3)
@@ -1692,6 +1698,7 @@ object DitDahE1Module
     }
 
     if parameter.enableJtag then
+      fetchArStalled.get := fetchArValid & !axiAr.ready
       connectDebugHart(
         parameter,
         io,
@@ -1730,6 +1737,9 @@ object DitDahE1Module
         debugResumeAck.get,
         debugResetAck.get,
         debugResetActive.get,
+        debugResetPending.get,
+        debugResetReq,
+        debugResetNow,
         debugAbstractDone.get,
         debugAbstractError.get,
         debugAbstractRdata.get,
@@ -1749,6 +1759,7 @@ object DitDahE1Module
         stateIrq,
         stateDebug,
         prefetchBusy | specOwnsResponse,
+        fetchArStalledSignal,
         fetchResponseFire,
         fetchResponseError,
         fetchPmpFault,
@@ -2009,7 +2020,7 @@ object DitDahE1Module
         }
 
         when(stateStraddle) {
-          when(instrReady) {
+          when(instrReady & !debugHaltReq & !debugResetReq) {
             when(!execWaitsForMem) {
               traceValidReg := true.B
               tracePcReg := pc
@@ -2019,7 +2030,7 @@ object DitDahE1Module
             }
           }
         }.otherwise {
-          when(stateRun & instrReady) {
+          when(stateRun & instrReady & !debugHaltReq & !debugResetReq) {
             when(!straddled32) {
               when(!execWaitsForMem) {
                 traceValidReg := true.B
@@ -2117,55 +2128,242 @@ object DitDahE1Module
       probe.trace_mcause  <== traceMcauseWire
 
     if parameter.enableFormalLayers then
-      given ClockScope = ClockScope.posedge(io.clock.clock)
-      DitDahE1Formal(
+      connectFormalLayers(
         parameter,
         io,
-        DitDahE1FormalCoreSignals(
-          stateReset = stateReset,
-          stateRun = stateRun,
-          stateStraddle = stateStraddle,
-          stateSleep = stateSleep,
-          stateIrq = stateIrq,
-          debugHaltReq = debugHaltReq,
-          pc = pc,
-          execNextPc = execNextPc,
-          trapVector = trapVector,
-          instrReady = instrReady,
-          straddled32 = straddled32,
-          selectedInstr = selectedInstr,
-          straddledInstr = straddledInstr,
-          commitEntersMem = commitEntersMem,
-          commitNonMem = commitNonMem,
-          execWaitsForMem = execWaitsForMem,
-          execTrap = execTrap,
-          execTrapCause = execTrapCause,
-          execWriteRd = execWriteRd,
-          execUsesRs1 = execUsesRs1,
-          execUsesRs2 = execUsesRs2,
-          rs1Index = rs1Index,
-          rs2Index = rs2Index,
-          memPcReg = pc,
-          memNextPcReg = memNextPc,
-          memInstrReg = memInstrReg,
-          memRdReg = memRdReg5,
-          fetchResponseError = fetchResponseError,
-          fetchPmpFault = fetchPmpFault,
-          loadResponseOk = loadResponseOk,
-          loadResponseError = loadResponseError,
-          storeResponseOk = storeResponseOk,
-          storeResponseError = storeResponseError,
-          csrMstatus = csrMstatus,
-          csrMie = csrMie,
-          csrMtvec = csrMtvec,
-          csrMepc = csrMepc,
-          csrMtval = csrMtval,
-          csrMcause = csrMcause,
-          irqMip = irqMip,
-          irqTrapPending = irqTrapPending,
-          irqEnabledMask = irqEnabledMask,
-          postCommitMstatus = postCommitMstatus,
-          postCommitIrqTrapPending = postCommitIrqTrapPending,
-          postCommitIrqEnabledMask = postCommitIrqEnabledMask
-        )
+        pmpStateOpt,
+        stateReset, stateRun, stateStraddle, stateSleep, stateIrq, stateDebug,
+        debugHaltReq, debugResetReq,
+        pc, execNextPc, trapVector, instrReady, straddled32,
+        selectedInstr, straddledInstr, commitEntersMem, commitNonMem,
+        execWaitsForMem, execTrap, execTrapCause, execWriteRd,
+        execUsesRs1, execUsesRs2, rdIndex, rs1Index, rs2Index,
+        memNextPc, memInstrReg, memRdReg5,
+        fetchResponseError, fetchPmpFault, loadResponseOk, loadResponseError,
+        storeResponseOk, storeResponseError,
+        csrMstatus, csrMie, csrMtvec, csrMepc, csrMtval, csrMcause,
+        irqMip, irqTrapPending, irqEnabledMask,
+        postCommitMstatus, postCommitIrqTrapPending, postCommitIrqEnabledMask,
+        instrAddr, fetchPmpDeny, fetchFaultTval, fetchArValid,
+        memAddr, isStore, dataPmpDeny, loadPmpFault, storePmpFault,
+        commitNow, standardTrapCause, standardTrapValue,
+        csrWriteEnable, csrAddr, csrWriteData
       )
+
+  private def connectImmediateDecode(
+      decodedInstr: Referable[Bits],
+      imm12: Wire[UInt],
+      immS: Wire[UInt],
+      immB: Wire[UInt],
+      immJ: Wire[UInt],
+      upperImm: Wire[UInt]
+  )(using Arena, Context, Block, sourcecode.File, sourcecode.Line, sourcecode.Name.Machine, InstanceContext): Unit =
+    imm12 := (decodedInstr.bit(31).?(0xfffff.B(20), 0.B(20)) ## decodedInstr.bits(31, 20)).asUInt
+    immS := (
+      decodedInstr.bit(31).?(0xfffff.B(20), 0.B(20)) ##
+      decodedInstr.bits(31, 25) ##
+      decodedInstr.bits(11, 7)
+    ).asUInt
+    immB := (
+      decodedInstr.bit(31).?(0x7ffff.B(19), 0.B(19)) ##
+      decodedInstr.bits(31, 31) ##
+      decodedInstr.bits(7, 7) ##
+      decodedInstr.bits(30, 25) ##
+      decodedInstr.bits(11, 8) ##
+      0.B(1)
+    ).asUInt
+    immJ := (
+      decodedInstr.bit(31).?(0x7ff.B(11), 0.B(11)) ##
+      decodedInstr.bits(31, 31) ##
+      decodedInstr.bits(19, 12) ##
+      decodedInstr.bits(20, 20) ##
+      decodedInstr.bits(30, 21) ##
+      0.B(1)
+    ).asUInt
+    upperImm := (decodedInstr.bits(31, 12) ## 0.B(12)).asUInt
+
+  private def connectShiftLogic(
+      parameter: DitDahE1Parameter,
+      isAluImm: Referable[Bool],
+      isAluReg: Referable[Bool],
+      funct3: Referable[Bits],
+      funct7: Referable[Bits],
+      shamt: Referable[UInt],
+      rs2Shamt: Referable[UInt],
+      rs1Data: Referable[UInt],
+      rs2Data: Referable[UInt],
+      imm12: Referable[UInt],
+      isShift: Wire[Bool],
+      shiftResult: Wire[UInt],
+      isAluLogic: Wire[Bool],
+      logicResult: Wire[UInt]
+  )(using Arena, Context, Block, sourcecode.File, sourcecode.Line, sourcecode.Name.Machine, InstanceContext): Unit =
+    isShift := (isAluImm | isAluReg) & ((funct3 === 1.B(3)) | (funct3 === 5.B(3)))
+    val shiftLeft  = funct3 === 1.B(3)
+    val shiftArith = funct7.bit(5)
+    val shiftAmt   = isShift.?(isAluReg.?(rs2Shamt, shamt), 0.U(5))
+    val shiftIn    = isShift.?(shiftLeft.?(reverseBits32(rs1Data.asBits), rs1Data.asBits), 0.B(32))
+    val shiftSign  = shiftArith & !shiftLeft & shiftIn.bit(31)
+    val shiftRaw   = ((shiftSign.asBits ## shiftIn).asSInt >> shiftAmt).asBits.bits(31, 0)
+    shiftResult := shiftLeft.?(reverseBits32(shiftRaw), shiftRaw).asUInt
+
+    isAluLogic := (isAluImm | isAluReg) & ((funct3 === 4.B(3)) | (funct3 === 6.B(3)) | (funct3 === 7.B(3)))
+    val logicA = isAluLogic.?(rs1Data.asBits, 0.B(parameter.xlen))
+    val logicB = isAluLogic.?(isAluReg.?(rs2Data.asBits, imm12.asBits), 0.B(parameter.xlen))
+    logicResult := (logicA & logicB).bits(parameter.xlen - 1, 0).asUInt
+    when(funct3 === 4.B(3)) {
+      logicResult := (logicA ^ logicB).bits(parameter.xlen - 1, 0).asUInt
+    }
+    when(funct3 === 6.B(3)) {
+      logicResult := (logicA | logicB).bits(parameter.xlen - 1, 0).asUInt
+    }
+
+  private def connectFormalLayers(
+      parameter: DitDahE1Parameter,
+      io: Interface[DitDahE1IO],
+      pmpStateOpt: Option[PmpState],
+      stateReset: Referable[Bool],
+      stateRun: Referable[Bool],
+      stateStraddle: Referable[Bool],
+      stateSleep: Referable[Bool],
+      stateIrq: Referable[Bool],
+      stateDebug: Referable[Bool],
+      debugHaltReq: Referable[Bool],
+      debugResetReq: Referable[Bool],
+      pc: Referable[UInt],
+      execNextPc: Referable[UInt],
+      trapVector: Referable[UInt],
+      instrReady: Referable[Bool],
+      straddled32: Referable[Bool],
+      selectedInstr: Referable[Bits],
+      straddledInstr: Referable[Bits],
+      commitEntersMem: Referable[Bool],
+      commitNonMem: Referable[Bool],
+      execWaitsForMem: Referable[Bool],
+      execTrap: Referable[Bool],
+      execTrapCause: Referable[UInt],
+      execWriteRd: Referable[Bool],
+      execUsesRs1: Referable[Bool],
+      execUsesRs2: Referable[Bool],
+      rdIndex: Referable[Bits],
+      rs1Index: Referable[Bits],
+      rs2Index: Referable[Bits],
+      memNextPc: Referable[UInt],
+      memInstrReg: Referable[Bits],
+      memRdReg5: Referable[Bits],
+      fetchResponseError: Referable[Bool],
+      fetchPmpFault: Referable[Bool],
+      loadResponseOk: Referable[Bool],
+      loadResponseError: Referable[Bool],
+      storeResponseOk: Referable[Bool],
+      storeResponseError: Referable[Bool],
+      csrMstatus: Referable[Bits],
+      csrMie: Referable[Bits],
+      csrMtvec: Referable[UInt],
+      csrMepc: Referable[UInt],
+      csrMtval: Referable[UInt],
+      csrMcause: Referable[Bits],
+      irqMip: Referable[Bits],
+      irqTrapPending: Referable[Bool],
+      irqEnabledMask: Referable[Bits],
+      postCommitMstatus: Referable[Bits],
+      postCommitIrqTrapPending: Referable[Bool],
+      postCommitIrqEnabledMask: Referable[Bits],
+      instrAddr: Referable[UInt],
+      fetchPmpDeny: Referable[Bool],
+      fetchFaultTval: Referable[UInt],
+      fetchArValid: Referable[Bool],
+      memAddr: Referable[UInt],
+      isStore: Referable[Bool],
+      dataPmpDeny: Referable[Bool],
+      loadPmpFault: Referable[Bool],
+      storePmpFault: Referable[Bool],
+      commitNow: Referable[Bool],
+      standardTrapCause: Referable[Bits],
+      standardTrapValue: Referable[UInt],
+      csrWriteEnable: Referable[Bool],
+      csrAddr: Referable[Bits],
+      csrWriteData: Referable[Bits]
+  )(using Arena, Context, Block, sourcecode.File, sourcecode.Line, sourcecode.Name.Machine, InstanceContext, ResetScope, Seq[LayerTree]): Unit =
+    given ClockScope = ClockScope.posedge(io.clock.clock)
+    DitDahE1Formal(
+      parameter,
+      io,
+      DitDahE1FormalCoreSignals(
+        stateReset = stateReset,
+        stateRun = stateRun,
+        stateStraddle = stateStraddle,
+        stateSleep = stateSleep,
+        stateIrq = stateIrq,
+        stateDebug = stateDebug,
+        debugHaltReq = debugHaltReq,
+        debugResetReq = debugResetReq,
+        pc = pc,
+        execNextPc = execNextPc,
+        trapVector = trapVector,
+        instrReady = instrReady,
+        straddled32 = straddled32,
+        selectedInstr = selectedInstr,
+        straddledInstr = straddledInstr,
+        commitEntersMem = commitEntersMem,
+        commitNonMem = commitNonMem,
+        execWaitsForMem = execWaitsForMem,
+        execTrap = execTrap,
+        execTrapCause = execTrapCause,
+        execWriteRd = execWriteRd,
+        execUsesRs1 = execUsesRs1,
+        execUsesRs2 = execUsesRs2,
+        rdIndex = rdIndex,
+        rs1Index = rs1Index,
+        rs2Index = rs2Index,
+        memPcReg = pc,
+        memNextPcReg = memNextPc,
+        memInstrReg = memInstrReg,
+        memRdReg = memRdReg5,
+        fetchResponseError = fetchResponseError,
+        fetchPmpFault = fetchPmpFault,
+        loadResponseOk = loadResponseOk,
+        loadResponseError = loadResponseError,
+        storeResponseOk = storeResponseOk,
+        storeResponseError = storeResponseError,
+        csrMstatus = csrMstatus,
+        csrMie = csrMie,
+        csrMtvec = csrMtvec,
+        csrMepc = csrMepc,
+        csrMtval = csrMtval,
+        csrMcause = csrMcause,
+        irqMip = irqMip,
+        irqTrapPending = irqTrapPending,
+        irqEnabledMask = irqEnabledMask,
+        postCommitMstatus = postCommitMstatus,
+        postCommitIrqTrapPending = postCommitIrqTrapPending,
+        postCommitIrqEnabledMask = postCommitIrqEnabledMask
+      )
+    )
+    connectPmpFormal(
+      parameter = parameter,
+      pmpStateOpt = pmpStateOpt,
+      instrAddr = instrAddr,
+      fetchPmpDeny = fetchPmpDeny,
+      fetchPmpFault = fetchPmpFault,
+      fetchFaultTval = fetchFaultTval,
+      fetchArValid = fetchArValid,
+      memAddr = memAddr,
+      isStore = isStore,
+      dataPmpDeny = dataPmpDeny,
+      loadPmpFault = loadPmpFault,
+      storePmpFault = storePmpFault,
+      commitNow = commitNow,
+      commitNonMem = commitNonMem,
+      execTrap = execTrap,
+      execWaitsForMem = execWaitsForMem,
+      execWriteRd = execWriteRd,
+      standardTrapCause = standardTrapCause,
+      standardTrapValue = standardTrapValue,
+      csrWriteEnable = csrWriteEnable,
+      csrAddr = csrAddr,
+      csrWriteData = csrWriteData,
+      csrMcause = csrMcause,
+      csrMtval = csrMtval,
+      debugResetReq = debugResetReq
+    )

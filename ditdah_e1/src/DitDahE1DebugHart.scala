@@ -51,6 +51,9 @@ trait DitDahE1DebugHart:
       debugResumeAck: Reg[Bool],
       debugResetAck: Reg[Bool],
       debugResetActive: Reg[Bool],
+      debugResetPending: Reg[Bool],
+      debugResetReq: Referable[Bool],
+      debugResetNow: Referable[Bool],
       debugAbstractDone: Reg[Bool],
       debugAbstractError: Reg[UInt],
       debugAbstractRdata: Reg[UInt],
@@ -70,6 +73,7 @@ trait DitDahE1DebugHart:
       stateIrq: Referable[Bool],
       stateDebug: Referable[Bool],
       prefetchBusBusy: Referable[Bool],
+      fetchArStalled: Referable[Bool],
       fetchResponseFire: Referable[Bool],
       fetchResponseError: Referable[Bool],
       fetchPmpFault: Referable[Bool],
@@ -266,6 +270,14 @@ trait DitDahE1DebugHart:
     }
 
     when(dm.abstractValid) {
+      when(!stateDebug | debugResetReq) {
+        debugAbstractDone := true.B
+        debugAbstractError := AbstractCommandError.HALT_OR_RESUME.U(3)
+      }.otherwise {
+      when(debugMemBusy) {
+        debugAbstractDone := true.B
+        debugAbstractError := AbstractCommandError.BUSY.U(3)
+      }.otherwise {
       when(dm.abstractCmdType === AbstractCommandType.ACCESS_REGISTER.U(2)) {
         debugAbstractDone := true.B
         when(!debugRegisterSupported) {
@@ -339,9 +351,11 @@ trait DitDahE1DebugHart:
           debugMemWDone := false.B
         }
       }
+      }
+      }
     }
 
-    when(debugStepActive & commitNonMem) {
+    when(debugStepActive & commitNonMem & !debugResetReq) {
       val stepNextPc = execTrap.?(trapVector, execNextPc)
       state := CoreState.DEBUG.U(3)
       pc := stepNextPc
@@ -353,7 +367,7 @@ trait DitDahE1DebugHart:
       ).asUInt
       debugStepActive := false.B
     }
-    when(debugStepActive & loadResponseOk) {
+    when(debugStepActive & loadResponseOk & !debugResetReq) {
       state := CoreState.DEBUG.U(3)
       pc := memNextPc
       debugDpc := memNextPc
@@ -364,7 +378,7 @@ trait DitDahE1DebugHart:
       ).asUInt
       debugStepActive := false.B
     }
-    when(debugStepActive & storeResponseOk) {
+    when(debugStepActive & storeResponseOk & !debugResetReq) {
       state := CoreState.DEBUG.U(3)
       pc := memNextPc
       debugDpc := memNextPc
@@ -375,7 +389,7 @@ trait DitDahE1DebugHart:
       ).asUInt
       debugStepActive := false.B
     }
-    when(debugStepActive & (fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError)) {
+    when(debugStepActive & !debugResetReq & (fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError)) {
       state := CoreState.DEBUG.U(3)
       pc := trapVector
       debugDpc := trapVector
@@ -397,8 +411,8 @@ trait DitDahE1DebugHart:
       ).asUInt
     }
 
-    val debugFetchDrained = !fetchOutstanding | fetchResponseFire
-    when(dm.haltReq & (stateRun | stateStraddle) & debugFetchDrained) {
+    val debugFetchDrained = (!fetchOutstanding & !fetchArStalled) | fetchResponseFire
+    when(dm.haltReq & !debugResetReq & (stateRun | stateStraddle) & debugFetchDrained) {
       state := CoreState.DEBUG.U(3)
       debugDpc := pc
       debugDcsr := (
@@ -407,7 +421,7 @@ trait DitDahE1DebugHart:
         debugDcsr.asBits.bits(5, 0)
       ).asUInt
     }
-    when(dm.haltReq & stateSleep) {
+    when(dm.haltReq & !debugResetReq & stateSleep) {
       state := CoreState.DEBUG.U(3)
       debugDpc := pc
       debugDcsr := (
@@ -416,7 +430,7 @@ trait DitDahE1DebugHart:
         debugDcsr.asBits.bits(5, 0)
       ).asUInt
     }
-    when(dm.haltReq & stateIrq) {
+    when(dm.haltReq & !debugResetReq & stateIrq) {
       state := CoreState.DEBUG.U(3)
       pc := trapVector
       debugDpc := trapVector
@@ -426,7 +440,7 @@ trait DitDahE1DebugHart:
         debugDcsr.asBits.bits(5, 0)
       ).asUInt
     }
-    when(dm.haltReq & stateLoad & (loadResponseOk | loadResponseError)) {
+    when(dm.haltReq & !debugResetReq & stateLoad & (loadResponseOk | loadResponseError)) {
       val haltPc = loadResponseError.?(trapVector, memNextPc)
       state := CoreState.DEBUG.U(3)
       pc := haltPc
@@ -437,7 +451,7 @@ trait DitDahE1DebugHart:
         debugDcsr.asBits.bits(5, 0)
       ).asUInt
     }
-    when(dm.haltReq & stateStore & (storeResponseOk | storeResponseError)) {
+    when(dm.haltReq & !debugResetReq & stateStore & (storeResponseOk | storeResponseError)) {
       val haltPc = storeResponseError.?(trapVector, memNextPc)
       state := CoreState.DEBUG.U(3)
       pc := haltPc
@@ -449,7 +463,7 @@ trait DitDahE1DebugHart:
       ).asUInt
     }
 
-    when(stateDebug & dm.resumeReq & !debugMemBusy) {
+    when(stateDebug & dm.resumeReq & !debugResetReq & !debugMemBusy) {
       state := CoreState.RUN.U(3)
       pc := debugDpc
       fetchOutstanding := false.B
@@ -457,7 +471,12 @@ trait DitDahE1DebugHart:
       debugResumeAck := true.B
     }
 
-    when(dm.resetReq) {
+    when(dm.resetReq & !debugResetNow) {
+      debugResetPending := true.B
+    }
+
+    when(debugResetNow) {
+      debugResetPending := false.B
       state := CoreState.RESET.U(3)
       pc := parameter.resetVector.U(parameter.xlen)
       instrReg := 0.B(parameter.xlen)
@@ -496,7 +515,7 @@ trait DitDahE1DebugHart:
       debugResetActive := true.B
     }
 
-    when(debugResetActive & !dm.resetReq) {
+    when(debugResetActive & !dm.resetReq & !debugResetPending) {
       debugResetActive := false.B
       debugResetAck := true.B
       when(dm.haltOnResetReq | dm.haltReq) {

@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: MIT
 
 import cocotb
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge, Timer
 
 import test_jtag as jtag
 from test_ditdah_e1.test_ditdah_e1 import (
     CSR_MCAUSE, CSR_MEPC, CSR_MIE, CSR_MSTATUS, CSR_MTVEC,
-    accept_axi_read_request, csrrw, i_type, send_axi_read_response,
+    accept_axi_read_request, csrrw, i_type, j_type, send_axi_read_response,
     start_core_without_axi_slave,
 )
 
@@ -169,3 +169,121 @@ async def debug_step_halts_on_fetch_error(dut):
     assert ((await read_csr(dtm, jtag.CSR_DCSR)) >> 6) & 7 == 4
     assert await read_csr(dtm, CSR_MCAUSE) == 1
     assert await read_csr(dtm, CSR_MEPC) == 0x80
+
+
+@cocotb.test()
+async def stalled_ar_halt_with_zero_cycle_r_does_not_skip_insn(dut):
+    dut.jtag_tck.value = 0
+    dut.jtag_trstN.value = 0
+    dut.jtag_tms.value = 1
+    dut.jtag_tdi.value = 0
+    await start_core_without_axi_slave(dut)
+
+    # Jump from 0x0 to 0x40 (outside 6-bit prefetch window) so 0x40 is a fresh stalled AR.
+    await accept_axi_read_request(dut, 0, 6)
+    await accept_axi_read_request(dut, 4, 6)
+    await send_axi_read_response(dut, j_type(0x40, 0))
+    await send_axi_read_response(dut, 0x00000013)
+    dut.axi_ar_ready.value = 0
+    for _ in range(10):
+        await Timer(1, unit="ns")
+        if int(dut.axi_ar_valid.value) == 1 and int(dut.axi_ar_bits_addr.value) == 0x40:
+            break
+        await RisingEdge(dut.clk)
+    assert int(dut.axi_ar_valid.value) == 1
+    assert int(dut.axi_ar_bits_addr.value) == 0x40
+
+    # Assert dm.haltReq while AR for 0x40 remains stalled (arready == 0).
+    dtm = jtag.JtagDtm(dut)
+    await dtm.reset()
+    await dtm.scan_ir(dtm.IR_DMI)
+    await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE)
+    await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE | jtag.DM_HALT_REQ)
+    for _ in range(20):
+        await Timer(1, unit="ns")
+        if int(dut.u_ditdah_e1.debugModule.haltReq.value) == 1:
+            break
+        await RisingEdge(dut.clk)
+    assert int(dut.u_ditdah_e1.debugModule.haltReq.value) == 1
+    assert int(dut.axi_ar_valid.value) == 1
+    assert int(dut.axi_ar_bits_addr.value) == 0x40
+
+    # Complete the stalled AR and return an ADDI x1, x0, 42 on the exact same cycle (0-cycle R).
+    dut.axi_ar_ready.value = 1
+    dut.axi_r_bits_data.value = i_type(42, 0, 0, 1)
+    dut.axi_r_bits_resp.value = 0
+    dut.axi_r_valid.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.axi_r_ready.value) == 1
+    await RisingEdge(dut.clk)
+    await Timer(1, unit="ns")
+    dut.axi_ar_ready.value = 0
+    dut.axi_r_valid.value = 0
+    dut.axi_r_bits_data.value = 0
+
+    await jtag.wait_status(dtm, jtag.STATUS_ALL_HALTED)
+    dpc = await read_csr(dtm, jtag.CSR_DPC)
+    dcsr = await read_csr(dtm, jtag.CSR_DCSR)
+    x1 = await read_csr(dtm, 0x1001)
+    assert dpc == 0x40, f"Silent instruction skip: expected dpc=0x40, got 0x{dpc:x}"
+    assert x1 == 0, f"Instruction at 0x40 must not commit under haltReq: got x1={x1}"
+    assert ((dcsr >> 6) & 7) == 3, f"Expected HALT_REQUEST (3), got {(dcsr >> 6) & 7}"
+
+
+@cocotb.test()
+async def stalled_ar_stays_valid_during_hartreset(dut):
+    dut.jtag_tck.value = 0
+    dut.jtag_trstN.value = 0
+    dut.jtag_tms.value = 1
+    dut.jtag_tdi.value = 0
+    await start_core_without_axi_slave(dut)
+
+    await accept_axi_read_request(dut, 0, 6)
+    await accept_axi_read_request(dut, 4, 6)
+    await send_axi_read_response(dut, j_type(0x40, 0))
+    await send_axi_read_response(dut, 0x00000013)
+    dut.axi_ar_ready.value = 0
+    for _ in range(10):
+        await Timer(1, unit="ns")
+        if int(dut.axi_ar_valid.value) == 1 and int(dut.axi_ar_bits_addr.value) == 0x40:
+            break
+        await RisingEdge(dut.clk)
+    assert int(dut.axi_ar_valid.value) == 1
+    assert int(dut.axi_ar_bits_addr.value) == 0x40
+
+    # Assert hartreset while AR for 0x40 is stalled; AR must stay valid and stable.
+    dtm = jtag.JtagDtm(dut)
+    await dtm.reset()
+    await dtm.scan_ir(dtm.IR_DMI)
+    await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE)
+    await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE | jtag.DM_HART_RESET)
+    for _ in range(20):
+        await Timer(1, unit="ns")
+        assert int(dut.axi_ar_valid.value) == 1
+        assert int(dut.axi_ar_bits_addr.value) == 0x40
+        assert int(dut.axi_ar_bits_prot.value) == 6
+        if int(dut.u_ditdah_e1.debugModule.resetReq.value) == 1:
+            break
+        await RisingEdge(dut.clk)
+    assert int(dut.u_ditdah_e1.debugModule.resetReq.value) == 1
+    for _ in range(3):
+        assert int(dut.axi_ar_valid.value) == 1
+        assert int(dut.axi_ar_bits_addr.value) == 0x40
+        assert int(dut.axi_ar_bits_prot.value) == 6
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+
+    # Drain the stalled AR + R response; core must then settle cleanly in reset with AR low.
+    dut.axi_ar_ready.value = 1
+    await RisingEdge(dut.clk)
+    await Timer(1, unit="ns")
+    dut.axi_ar_ready.value = 0
+    await send_axi_read_response(dut, 0x00000013)
+    await ClockCycles(dut.clk, 2)
+    await Timer(1, unit="ns")
+    assert int(dut.axi_ar_valid.value) == 0
+
+    # Release ndmreset with haltReq and confirm hart reset cleanly to resetVector (0x0).
+    await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE | jtag.DM_HALT_REQ)
+    await jtag.wait_status(dtm, jtag.STATUS_ALL_HALTED)
+    assert await read_csr(dtm, jtag.CSR_DPC) == 0x0

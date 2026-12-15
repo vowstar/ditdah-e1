@@ -17,6 +17,7 @@ case class DitDahE1TraceRefs(
     trap: Referable[Bool],
     trapCause: Referable[UInt],
     rdWe: Referable[Bool],
+    rd: Referable[UInt],
     pc: Referable[UInt],
     nextPc: Referable[UInt],
     instr: Referable[UInt],
@@ -41,7 +42,9 @@ case class DitDahE1FormalCoreSignals(
     stateStraddle: Referable[Bool],
     stateSleep: Referable[Bool],
     stateIrq: Referable[Bool],
+    stateDebug: Referable[Bool],
     debugHaltReq: Referable[Bool],
+    debugResetReq: Referable[Bool],
     pc: Referable[UInt],
     execNextPc: Referable[UInt],
     trapVector: Referable[UInt],
@@ -57,6 +60,7 @@ case class DitDahE1FormalCoreSignals(
     execWriteRd: Referable[Bool],
     execUsesRs1: Referable[Bool],
     execUsesRs2: Referable[Bool],
+    rdIndex: Referable[Bits],
     rs1Index: Referable[Bits],
     rs2Index: Referable[Bits],
     memPcReg: Referable[UInt],
@@ -83,8 +87,136 @@ case class DitDahE1FormalCoreSignals(
     postCommitIrqEnabledMask: Referable[Bits]
 )
 
-// Formal layer SVA helpers aligned to Layer("Formal", Seq(Safety, Assume, Cover, Liveness)).
+/** Dual-engine formal SVA helpers emitted into the top-level Formal layer. */
 object DitDahE1Formal:
+  def safetyEnabled(enabled: Boolean)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    if enabled then
+      layer("Formal"):
+        layer("Safety"):
+          body
+
+  def assumeEnabled(enabled: Boolean)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    if enabled then
+      layer("Formal"):
+        layer("Assume"):
+          body
+
+  def livenessEnabled(enabled: Boolean)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    if enabled then
+      layer("Formal"):
+        layer("Liveness"):
+          body
+
+  def coverEnabled(enabled: Boolean)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    if enabled then
+      layer("Formal"):
+        layer("Cover"):
+          body
+
+  def safety(parameter: DitDahE1Parameter)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    safetyEnabled(parameter.enableFormalLayers)(body)
+
+  def assume(parameter: DitDahE1Parameter)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    assumeEnabled(parameter.enableFormalLayers)(body)
+
+  def liveness(parameter: DitDahE1Parameter)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    livenessEnabled(parameter.enableFormalLayers)(body)
+
+  def cover(parameter: DitDahE1Parameter)(
+      body: (Arena, Context, Block, LayerTree, Seq[LayerTree], sourcecode.File, sourcecode.Line) ?=> Unit
+  )(using Arena, Context, Block, Seq[LayerTree], sourcecode.File, sourcecode.Line): Unit =
+    coverEnabled(parameter.enableFormalLayers)(body)
+
+  def assertActive(pred: Referable[Bool], label: String)(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    given ClockEvent = posedge(summon[ClockScope].clock)
+    Assert((summon[ResetScope].reset.asBool | pred).S, label)
+
+  def assumeActive(pred: Referable[Bool], label: String)(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    given ClockEvent = posedge(summon[ClockScope].clock)
+    Assume((summon[ResetScope].reset.asBool | pred).S, label)
+
+  def coverActive(pred: Referable[Bool], label: String)(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    given ClockEvent = posedge(summon[ClockScope].clock)
+    Cover((!summon[ResetScope].reset.asBool & pred).S, label)
+
+  def assertEventually(trigger: Referable[Bool], response: Referable[Bool], label: String)(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    given ClockEvent = posedge(summon[ClockScope].clock)
+    Assert((trigger.S |-> eventually(response.S)), !summon[ResetScope].reset.asBool, label)
+
+  def assertDecoupledStable(
+      valid: Referable[Bool],
+      ready: Referable[Bool],
+      payload: Referable[Bits],
+      width: Int,
+      label: String,
+      clear: Option[Referable[Bool]] = None
+  )(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    val stalled = RegInit(false.B)
+    val heldPayload = Reg(Bits(width))
+    stalled := valid & !ready & !clear.getOrElse(false.B)
+    when(valid & !ready) { heldPayload := payload }
+    assertActive(!stalled | (valid & (payload === heldPayload)), label)
+
+  def assumeDecoupledStable(
+      valid: Referable[Bool],
+      ready: Referable[Bool],
+      payload: Referable[Bits],
+      width: Int,
+      label: String,
+      clear: Option[Referable[Bool]] = None
+  )(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    val stalled = RegInit(false.B)
+    val heldPayload = Reg(Bits(width))
+    stalled := valid & !ready & !clear.getOrElse(false.B)
+    when(valid & !ready) { heldPayload := payload }
+    assumeActive(!stalled | (valid & (payload === heldPayload)), label)
+
+  def assumeConst(
+      signal: Referable[Bits],
+      width: Int,
+      label: String
+  )(using
+      Arena, Context, Block, InstanceContext, ClockScope, ResetScope,
+      sourcecode.File, sourcecode.Line, sourcecode.Name.Machine
+  ): Unit =
+    val seen = RegInit(false.B)
+    val prev = Reg(Bits(width))
+    seen := true.B
+    prev := signal
+    assumeActive(!seen | (signal === prev), label)
+
   def apply(
       parameter: DitDahE1Parameter,
       io: Interface[DitDahE1IO],
@@ -110,6 +242,7 @@ object DitDahE1Formal:
         val traceNextPcReg = RegInit(0.U(xlen))
         val traceInstrReg = RegInit(0.U(xlen))
         val traceRdWeReg = RegInit(false.B)
+        val traceRdReg = RegInit(0.U(4))
         val traceRs1AddrReg = RegInit(0.U(5))
         val traceRs2AddrReg = RegInit(0.U(5))
         val traceTrapReg = RegInit(false.B)
@@ -137,9 +270,18 @@ object DitDahE1Formal:
           traceIrqPendingMaskReg := core.postCommitIrqEnabledMask.asUInt
         }
 
-        when(!core.stateReset) {
+        when(core.stateReset | core.debugResetReq) {
           traceValidReg := false.B
           traceRdWeReg := false.B
+          traceRdReg := 0.U(4)
+          traceRs1AddrReg := 0.U(5)
+          traceRs2AddrReg := 0.U(5)
+          traceTrapReg := false.B
+          traceTrapCauseReg := 0.U(4)
+        }.otherwise {
+          traceValidReg := false.B
+          traceRdWeReg := false.B
+          traceRdReg := 0.U(4)
           traceRs1AddrReg := 0.U(5)
           traceRs2AddrReg := 0.U(5)
           traceTrapReg := false.B
@@ -151,6 +293,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.trapVector
             traceInstrReg := 0.U(xlen)
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
@@ -164,6 +307,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.trapVector
             traceInstrReg := 0.U(xlen)
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
@@ -177,6 +321,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.trapVector
             traceInstrReg := 0.U(xlen)
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
@@ -189,6 +334,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.trapVector
             traceInstrReg := core.memInstrReg.asUInt
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
@@ -201,6 +347,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.trapVector
             traceInstrReg := core.memInstrReg.asUInt
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
@@ -213,6 +360,7 @@ object DitDahE1Formal:
             traceNextPcReg := core.memNextPcReg
             traceInstrReg := core.memInstrReg.asUInt
             traceRdWeReg := core.memRdReg =/= 0.B(5)
+            traceRdReg := core.memRdReg.bits(3, 0).asUInt
             traceRs1AddrReg := memTraceRs1AddrReg
             traceRs2AddrReg := memTraceRs2AddrReg
             traceTrapReg := false.B
@@ -225,26 +373,11 @@ object DitDahE1Formal:
             traceNextPcReg := core.memNextPcReg
             traceInstrReg := core.memInstrReg.asUInt
             traceRdWeReg := false.B
+            traceRdReg := 0.U(4)
             traceRs1AddrReg := memTraceRs1AddrReg
             traceRs2AddrReg := memTraceRs2AddrReg
             traceTrapReg := false.B
             traceTrapCauseReg := 0.U(4)
-          }
-
-          when(core.stateStraddle) {
-            when(core.instrReady & !core.execWaitsForMem) {
-              traceValidReg := true.B
-              tracePcReg := core.pc
-              traceNextPcReg := core.execNextPc
-              traceInstrReg := core.straddledInstr.asUInt
-            }
-          }.otherwise {
-            when(core.stateRun & core.instrReady & !core.straddled32 & !core.execWaitsForMem) {
-              traceValidReg := true.B
-              tracePcReg := core.pc
-              traceNextPcReg := core.execNextPc
-              traceInstrReg := core.selectedInstr.asUInt
-            }
           }
 
           when(core.commitEntersMem) {
@@ -253,10 +386,14 @@ object DitDahE1Formal:
           }
 
           when(core.commitNonMem) {
+            traceValidReg := true.B
+            tracePcReg := core.pc
+            traceInstrReg := core.stateStraddle.?(core.straddledInstr.asUInt, core.selectedInstr.asUInt)
             tracePostCommitMstatusReg := core.postCommitMstatus.asUInt
             traceTrapReg := core.execTrap
             traceTrapCauseReg := core.execTrapCause
             traceRdWeReg := core.execWriteRd
+            traceRdReg := core.rdIndex.bits(3, 0).asUInt
             traceRs1AddrReg := (core.execUsesRs1 & !core.execTrap).?(core.rs1Index.asUInt, 0.U(5))
             traceRs2AddrReg := (core.execUsesRs2 & !core.execTrap).?(core.rs2Index.asUInt, 0.U(5))
             traceNextPcReg := core.execTrap.?(core.trapVector, core.execNextPc)
@@ -281,11 +418,13 @@ object DitDahE1Formal:
         DitDahE1Sva(
           parameter,
           io,
+          core,
           DitDahE1TraceRefs(
             valid = traceValidReg,
             trap = traceTrapReg,
             trapCause = traceTrapCauseReg,
             rdWe = traceRdWeReg,
+            rd = traceRdReg,
             pc = tracePcReg,
             nextPc = traceNextPcReg,
             instr = traceInstrReg,
@@ -304,15 +443,16 @@ object DitDahE1Formal:
           )
         )
 
-// Temporal properties over the AXI channels, the trap and interrupt CSR
-// transitions, and the formal trace shadow. Emitted into separated
-// Formal.{Assume,Safety,Liveness,Cover} sublayers so the production module
-// stays assertion-free and simulation builds never load formal layers.
+// Dual-engine properties over AXI4-Lite channels, trap/interrupt CSRs, and the
+// formal trace shadow. Safety/Assume/Cover use reset-guarded single-cycle SVA
+// consumable by both yosys-slang/SBY and commercial FPV; Liveness holds the
+// unbounded eventually property.
 object DitDahE1Sva:
 
   def apply(
       parameter: DitDahE1Parameter,
       io: Interface[DitDahE1IO],
+      core: DitDahE1FormalCoreSignals,
       trace: DitDahE1TraceRefs
   )(
       using Arena,
@@ -328,15 +468,13 @@ object DitDahE1Sva:
       ResetScope,
       TypeImpl
   ): Unit =
-    val clockEvent = posedge(summon[ClockScope].clock)
-    given ClockEvent = clockEvent
-
     val xlen = parameter.xlen
     val zero = 0.B(xlen)
     val mipMask = BigInt("00000888", 16).B(xlen)
     val mipMaskInv = BigInt("fffff777", 16).B(xlen)
     val mstatusReserved = BigInt("ffffe777", 16).B(xlen)
     val mret = BigInt("30200073", 16).U(xlen)
+    val maxReads = if parameter.prefetchWindowBits > 0 then 2 else 1
 
     val ar = io.axi.ar
     val aw = io.axi.aw
@@ -346,46 +484,50 @@ object DitDahE1Sva:
 
     val arFire = ar.valid & ar.ready
     val awFire = aw.valid & aw.ready
+    val wFire  = w.valid & w.ready
     val rFire  = r.valid & r.ready
     val bFire  = b.valid & b.ready
-
-    val arAddrPast = RegInit(0.U(xlen))
-    val arProtPast = RegInit(0.U(3))
-    val awAddrPast = RegInit(0.U(xlen))
-    val awProtPast = RegInit(0.U(3))
-    val wDataPast  = RegInit(0.U(xlen))
-    val wStrbPast  = RegInit(0.U(4))
-    arAddrPast := ar.bits.addr
-    arProtPast := ar.bits.prot
-    awAddrPast := aw.bits.addr
-    awProtPast := aw.bits.prot
-    wDataPast  := w.bits.data
-    wStrbPast  := w.bits.strb
 
     val arStalled = ar.valid & !ar.ready
     val awStalled = aw.valid & !aw.ready
     val wStalled  = w.valid & !w.ready
 
-    val readOutstanding = RegInit(false.B)
+    val readCount = RegInit(0.U(2))
     when(arFire & !rFire) {
-      readOutstanding := true.B
+      readCount := (readCount + 1.U(2)).asBits.bits(1, 0).asUInt
     }
     when(rFire & !arFire) {
-      readOutstanding := false.B
+      readCount := (readCount - 1.U(2)).asBits.bits(1, 0).asUInt
     }
 
-    val writePending = RegInit(false.B)
-    when(awFire & !bFire) {
-      writePending := true.B
+    val writeAwPending = RegInit(false.B)
+    val writeWPending  = RegInit(false.B)
+    when(awFire) { writeAwPending := true.B }
+    when(wFire) { writeWPending := true.B }
+    when(bFire) {
+      writeAwPending := false.B
+      writeWPending  := false.B
     }
-    when(bFire & !awFire) {
-      writePending := false.B
-    }
+    val writeBothAccepted = (writeAwPending | awFire) & (writeWPending | wFire)
 
-    val busFault = trace.valid & trace.trap & (trace.trapCause === 7.U(4)) & !trace.rdWe
+    val busFault = trace.valid & trace.trap & (trace.trapCause === TrapCause.AXI_ERROR.U(4)) & !trace.rdWe
     val rError = r.valid & r.ready & (r.bits.resp =/= 0.U(2))
     val bError = b.valid & b.ready & (b.bits.resp =/= 0.U(2))
-    val fatalTrap = trace.valid & trace.trap & (trace.trapCause === 7.U(4))
+    val coreReadError =
+      if parameter.prefetchWindowBits == 0 && !parameter.enableJtag then rError
+      else (core.fetchResponseError | core.loadResponseError) & !core.debugResetReq
+    val coreWriteError =
+      if !parameter.enableJtag then bError
+      else core.storeResponseError & !core.debugResetReq
+
+    val prevCoreReadError = RegInit(false.B)
+    val prevCoreWriteError = RegInit(false.B)
+    val prevReset = RegInit(true.B)
+    prevCoreReadError := coreReadError
+    prevCoreWriteError := coreWriteError
+    prevReset := false.B
+
+    val fatalTrap = trace.valid & trace.trap & (trace.trapCause === TrapCause.AXI_ERROR.U(4))
     val asleep = io.status.sleep
     val retire = trace.valid & !trace.trap
     val trapEntry = trace.valid & trace.trap
@@ -404,148 +546,227 @@ object DitDahE1Sva:
     }
 
     layer("Assume"):
-      Assume(
-        always((!readOutstanding & !arFire).S |-> (!r.valid).S),
+      DitDahE1Formal.assumeActive(
+        !((readCount === 0.U(2)) & !arFire) | !r.valid,
         "assume_axi_r_only_when_outstanding"
       )
-      Assume(
-        always((!writePending & !awFire).S |-> (!b.valid).S),
+      DitDahE1Formal.assumeActive(
+        !(!writeBothAccepted) | !b.valid,
         "assume_axi_b_only_when_outstanding"
+      )
+      DitDahE1Formal.assumeDecoupledStable(
+        r.valid,
+        r.ready,
+        r.bits.data.asBits ## r.bits.resp.asBits,
+        xlen + 2,
+        "assume_axi_r_stable"
+      )
+      DitDahE1Formal.assumeDecoupledStable(
+        b.valid,
+        b.ready,
+        b.bits.resp.asBits,
+        2,
+        "assume_axi_b_stable"
       )
 
     layer("Safety"):
-      Assert(
-        always(arStalled.S |=> (ar.valid & (ar.bits.addr === arAddrPast) & (ar.bits.prot === arProtPast)).S),
+      DitDahE1Formal.assertDecoupledStable(
+        ar.valid,
+        ar.ready,
+        ar.bits.addr.asBits ## ar.bits.prot.asBits,
+        xlen + 3,
         "axi_ar_stable"
       )
-      Assert(
-        always(awStalled.S |=> (aw.valid & (aw.bits.addr === awAddrPast) & (aw.bits.prot === awProtPast)).S),
+      DitDahE1Formal.assertDecoupledStable(
+        aw.valid,
+        aw.ready,
+        aw.bits.addr.asBits ## aw.bits.prot.asBits,
+        xlen + 3,
         "axi_aw_stable"
       )
-      Assert(
-        always(wStalled.S |=> (w.valid & (w.bits.data === wDataPast) & (w.bits.strb === wStrbPast)).S),
+      DitDahE1Formal.assertDecoupledStable(
+        w.valid,
+        w.ready,
+        w.bits.data.asBits ## w.bits.strb.asBits,
+        xlen + 4,
         "axi_w_stable"
       )
-      Assert(always((readOutstanding & !rFire).S |-> (!ar.valid).S), "axi_single_outstanding_read")
-      Assert(always((writePending & !bFire).S |-> (!aw.valid).S), "axi_single_outstanding_write")
-      Assert(always(rError.S |=> busFault.S), "axi_read_error_traps")
-      Assert(always(bError.S |=> busFault.S), "axi_write_error_traps")
 
-      Assert(always(fatalTrap.S |-> (!trace.rdWe).S), "fatal_trap_writes_no_rd")
-      Assert(always(fatalTrap.S |-> (!aw.valid & !w.valid).S), "fatal_trap_issues_no_store")
-      Assert(always(fatalTrap.S |-> io.status.trap.S), "fatal_trap_reports_trap")
-      Assert(always(fatalTrap.S |-> io.status.busy.S), "fatal_trap_stays_busy")
-      Assert(always(fatalTrap.S |-> (!io.status.sleep).S), "fatal_trap_does_not_sleep")
+      DitDahE1Formal.assertActive(
+        !core.stateReset | (!ar.valid & !aw.valid & !w.valid),
+        "axi_reset_valid_low"
+      )
+      DitDahE1Formal.assertActive(
+        !prevReset | (!ar.valid & !aw.valid & !w.valid),
+        "axi_post_reset_valid_low"
+      )
+      DitDahE1Formal.assertActive(
+        ar.valid | ((ar.bits.addr === 0.U(xlen)) & (ar.bits.prot === 0.U(3))),
+        "axi_ar_idle_payload_zero"
+      )
+      DitDahE1Formal.assertActive(
+        aw.valid | ((aw.bits.addr === 0.U(xlen)) & (aw.bits.prot === 0.U(3))),
+        "axi_aw_idle_payload_zero"
+      )
+      DitDahE1Formal.assertActive(
+        w.valid | ((w.bits.data === 0.U(xlen)) & (w.bits.strb === 0.U(4))),
+        "axi_w_idle_payload_zero"
+      )
 
-      Assert(
-        always(
-          asleep.S |-> (!io.status.busy & !io.status.trap &
-            !ar.valid & !aw.valid & !w.valid).S
-        ),
+      DitDahE1Formal.assertActive(
+        !((readCount === maxReads.U(2)) & !rFire) | !ar.valid,
+        "axi_outstanding_reads_bounded"
+      )
+      DitDahE1Formal.assertActive(
+        !(writeAwPending & !bFire) | !aw.valid,
+        "axi_single_outstanding_write"
+      )
+      DitDahE1Formal.assertActive(
+        !(writeWPending & !bFire) | !w.valid,
+        "axi_single_outstanding_w"
+      )
+      if parameter.prefetchWindowBits == 0 then
+        DitDahE1Formal.assertActive(
+          !(ar.valid & aw.valid) & !(ar.valid & w.valid),
+          "axi_read_write_mutex"
+        )
+      DitDahE1Formal.assertActive(!prevCoreReadError | busFault, "axi_read_error_traps")
+      DitDahE1Formal.assertActive(!prevCoreWriteError | busFault, "axi_write_error_traps")
+
+      DitDahE1Formal.assertActive(!fatalTrap | !trace.rdWe, "fatal_trap_writes_no_rd")
+      DitDahE1Formal.assertActive(!fatalTrap | (!aw.valid & !w.valid), "fatal_trap_issues_no_store")
+      DitDahE1Formal.assertActive(!fatalTrap | io.status.trap, "fatal_trap_reports_trap")
+      DitDahE1Formal.assertActive(!fatalTrap | io.status.busy | core.stateDebug, "fatal_trap_stays_busy")
+      DitDahE1Formal.assertActive(!fatalTrap | !io.status.sleep, "fatal_trap_does_not_sleep")
+
+      DitDahE1Formal.assertActive(
+        !asleep | (!io.status.busy & !io.status.trap & !ar.valid & !aw.valid & !w.valid),
         "sleep_quiescence"
       )
+      DitDahE1Formal.assertActive(
+        !asleep | (
+          (ar.bits.addr === 0.U(xlen)) & (ar.bits.prot === 0.U(3)) &
+            (aw.bits.addr === 0.U(xlen)) & (aw.bits.prot === 0.U(3)) &
+            (w.bits.data === 0.U(xlen)) & (w.bits.strb === 0.U(4))
+        ),
+        "sleep_idle_payload_quiescence"
+      )
 
-      Assert(
-        always(retire.S |-> ((trace.rs1Addr < 16.U(5)) & (trace.rs2Addr < 16.U(5))).S),
+      DitDahE1Formal.assertActive(
+        !retire | ((trace.rs1Addr < 16.U(5)) & (trace.rs2Addr < 16.U(5))),
         "rv32e_retire_regs_in_range"
       )
+      DitDahE1Formal.assertActive(!(trace.valid & trace.trap & trace.rdWe), "trace_trap_writes_no_rd")
+      DitDahE1Formal.assertActive(!(trace.valid & !trace.trap) | (trace.trapCause === 0.U(4)), "trace_retire_zero_cause")
+      DitDahE1Formal.assertActive(!(trace.valid & trace.rdWe) | (trace.rd =/= 0.U(4)), "trace_rd_we_nonzero_rd")
+      DitDahE1Formal.assertActive(
+        !io.status.irqPending | (io.msip.lines.asBits.bit(0) | io.mtip.lines.asBits.bit(0) | io.meip.lines.asBits.bit(0)),
+        "irq_pending_requires_line"
+      )
 
-      Assert(always(trapEntry.S |-> (!trace.mstatus.asBits.bit(3)).S), "trap_entry_clears_mie")
-      Assert(
-        always(trapEntry.S |-> (trace.mstatus.asBits.bit(7) === trace.preTrapMstatus.asBits.bit(3)).S),
+      DitDahE1Formal.assertActive(!trapEntry | !trace.mstatus.asBits.bit(3), "trap_entry_clears_mie")
+      DitDahE1Formal.assertActive(
+        !trapEntry | (trace.mstatus.asBits.bit(7) === trace.preTrapMstatus.asBits.bit(3)),
         "trap_entry_saves_mie"
       )
-      Assert(
-        always(trapEntry.S |-> (trace.mstatus.asBits.bits(12, 11) === 3.B(2)).S),
+      DitDahE1Formal.assertActive(
+        !trapEntry | (trace.mstatus.asBits.bits(12, 11) === 3.B(2)),
         "trap_entry_sets_mpp"
       )
-      Assert(always(trapEntry.S |-> (trace.mepc === trace.pc).S), "trap_entry_saves_pc")
-      Assert(always(trapEntry.S |-> (trace.nextPc === trace.mtvec).S), "trap_entry_vectors")
+      DitDahE1Formal.assertActive(!trapEntry | (trace.mepc === trace.pc), "trap_entry_saves_pc")
+      DitDahE1Formal.assertActive(!trapEntry | (trace.nextPc === trace.mtvec), "trap_entry_vectors")
 
-      Assert(
-        always(
-          mretRetire.S |-> (trace.postCommitMstatus.asBits.bit(3) === trace.preTrapMstatus.asBits.bit(7)).S
-        ),
+      DitDahE1Formal.assertActive(
+        !mretRetire | (trace.postCommitMstatus.asBits.bit(3) === trace.preTrapMstatus.asBits.bit(7)),
         "mret_restores_mie"
       )
-      Assert(always(mretRetire.S |-> trace.postCommitMstatus.asBits.bit(7).S), "mret_sets_mpie")
-      Assert(
-        always(mretRetire.S |-> (trace.postCommitMstatus.asBits.bits(12, 11) === 3.B(2)).S),
+      DitDahE1Formal.assertActive(!mretRetire | trace.postCommitMstatus.asBits.bit(7), "mret_sets_mpie")
+      DitDahE1Formal.assertActive(
+        !mretRetire | (trace.postCommitMstatus.asBits.bits(12, 11) === 3.B(2)),
         "mret_keeps_mpp"
       )
-      Assert(always(mretRetire.S |-> (trace.nextPc === trace.mepc).S), "mret_returns_to_mepc")
+      DitDahE1Formal.assertActive(!mretRetire | (trace.nextPc === trace.mepc), "mret_returns_to_mepc")
 
-      Assert(always((trace.mip.asBits.bit(3) === io.msip.lines.asBits.bit(0)).S), "mip_mirrors_software_irq")
-      Assert(always((trace.mip.asBits.bit(7) === io.mtip.lines.asBits.bit(0)).S), "mip_mirrors_timer_irq")
-      Assert(always((trace.mip.asBits.bit(11) === io.meip.lines.asBits.bit(0)).S), "mip_mirrors_external_irq")
-      Assert(always(((trace.mip.asBits & mipMaskInv) === zero).S), "mip_reserved_zero")
+      DitDahE1Formal.assertActive(
+        trace.mip.asBits.bit(3) === io.msip.lines.asBits.bit(0),
+        "mip_mirrors_software_irq"
+      )
+      DitDahE1Formal.assertActive(
+        trace.mip.asBits.bit(7) === io.mtip.lines.asBits.bit(0),
+        "mip_mirrors_timer_irq"
+      )
+      DitDahE1Formal.assertActive(
+        trace.mip.asBits.bit(11) === io.meip.lines.asBits.bit(0),
+        "mip_mirrors_external_irq"
+      )
+      DitDahE1Formal.assertActive((trace.mip.asBits & mipMaskInv) === zero, "mip_reserved_zero")
 
-      Assert(always(intrEntry.S |-> (trace.mtval === 0.U(xlen)).S), "interrupt_entry_zero_mtval")
-      Assert(
-        always(intrEntry.S |-> ((trace.irqPendingMask.asBits & mipMaskInv) === zero).S),
+      DitDahE1Formal.assertActive(!intrEntry | (trace.mtval === 0.U(xlen)), "interrupt_entry_zero_mtval")
+      DitDahE1Formal.assertActive(
+        !intrEntry | ((trace.irqPendingMask.asBits & mipMaskInv) === zero),
         "interrupt_mask_reserved_zero"
       )
-      Assert(
-        always(intrEntry.S |-> ((trace.irqPendingMask.asBits & mipMask) =/= zero).S),
+      DitDahE1Formal.assertActive(
+        !intrEntry | ((trace.irqPendingMask.asBits & mipMask) =/= zero),
         "interrupt_mask_nonzero"
       )
-      Assert(
-        always(intrEntry.S |-> ((trace.irqPendingMask.asBits & ~trace.mie.asBits) === zero).S),
+      DitDahE1Formal.assertActive(
+        !intrEntry | ((trace.irqPendingMask.asBits & ~trace.mie.asBits) === zero),
         "interrupt_mask_enabled"
       )
-      Assert(
-        always((intrEntry & maskExternal).S |-> (trace.mcause === BigInt("8000000b", 16).U(xlen)).S),
+      DitDahE1Formal.assertActive(
+        !(intrEntry & maskExternal) | (trace.mcause === BigInt("8000000b", 16).U(xlen)),
         "interrupt_external_priority"
       )
-      Assert(
-        always(
-          (intrEntry & !maskExternal & maskSoftware).S |->
-            (trace.mcause === BigInt("80000003", 16).U(xlen)).S
-        ),
+      DitDahE1Formal.assertActive(
+        !(intrEntry & !maskExternal & maskSoftware) |
+          (trace.mcause === BigInt("80000003", 16).U(xlen)),
         "interrupt_software_priority"
       )
-      Assert(
-        always(
-          (intrEntry & !maskExternal & !maskSoftware).S |->
-            (maskTimer & (trace.mcause === BigInt("80000007", 16).U(xlen))).S
-        ),
+      DitDahE1Formal.assertActive(
+        !(intrEntry & !maskExternal & !maskSoftware) |
+          (maskTimer & (trace.mcause === BigInt("80000007", 16).U(xlen))),
         "interrupt_timer_priority"
       )
 
-      Assert(
-        always(trace.valid.S |-> ((trace.mstatus.asBits & mstatusReserved) === zero).S),
+      DitDahE1Formal.assertActive(
+        !trace.valid | ((trace.mstatus.asBits & mstatusReserved) === zero),
         "mstatus_reserved_zero"
       )
-      Assert(
-        always(
-          trace.valid.S |-> ((trace.mstatus.asBits.bits(12, 11) === 0.B(2)) |
-            (trace.mstatus.asBits.bits(12, 11) === 3.B(2))).S
-        ),
+      DitDahE1Formal.assertActive(
+        !trace.valid | ((trace.mstatus.asBits.bits(12, 11) === 0.B(2)) |
+          (trace.mstatus.asBits.bits(12, 11) === 3.B(2))),
         "mstatus_mpp_legal"
       )
 
-      Assert(always((wfiCounter < 8.U(4)).S), "wfi_wake_bounded")
+      // Fast 2-cycle WFI IRQ wake bound (core wakes on the immediate next cycle).
+      DitDahE1Formal.assertActive(wfiCounter < 2.U(4), "wfi_wake_bounded")
 
     layer("Liveness"):
-      Assert(always(sleepWithIrq.S |-> eventually((!asleep).S)), "wfi_eventually_wakes")
+      DitDahE1Formal.assertEventually(sleepWithIrq, !asleep, "wfi_eventually_wakes")
 
     layer("Cover"):
-      Cover(rError.S, "cover_axi_read_error")
-      Cover(bError.S, "cover_axi_write_error")
-      Cover(fatalTrap.S, "cover_fatal_trap")
-      Cover(asleep.S, "cover_sleep")
-      Cover(arStalled.S, "cover_axi_ar_stalled")
-      Cover(awStalled.S, "cover_axi_aw_stalled")
-      Cover(wStalled.S, "cover_axi_w_stalled")
-      Cover(readOutstanding.S, "cover_axi_read_outstanding")
-      Cover(writePending.S, "cover_axi_write_pending")
-      Cover((arFire & rFire).S, "cover_axi_ar_r_same_cycle")
-      Cover((awFire & bFire).S, "cover_axi_aw_b_same_cycle")
-      Cover((retire & (trace.rs1Addr =/= 0.U(5))).S, "cover_retire_uses_rs1")
-      Cover(trapEntry.S, "cover_trap_entry")
-      Cover(mretRetire.S, "cover_mret_retire")
-      Cover(intrEntry.S, "cover_interrupt_entry")
-      Cover((intrEntry & maskExternal).S, "cover_interrupt_external")
-      Cover((intrEntry & !maskExternal & maskSoftware).S, "cover_interrupt_software")
-      Cover((intrEntry & !maskExternal & !maskSoftware).S, "cover_interrupt_timer")
-      Cover(sleepWithIrq.S, "cover_sleep_with_irq")
+      DitDahE1Formal.coverActive(coreReadError, "cover_axi_read_error")
+      DitDahE1Formal.coverActive(coreWriteError, "cover_axi_write_error")
+      DitDahE1Formal.coverActive(fatalTrap, "cover_fatal_trap")
+      DitDahE1Formal.coverActive(asleep, "cover_sleep")
+      DitDahE1Formal.coverActive(arStalled, "cover_axi_ar_stalled")
+      DitDahE1Formal.coverActive(awStalled, "cover_axi_aw_stalled")
+      DitDahE1Formal.coverActive(wStalled, "cover_axi_w_stalled")
+      DitDahE1Formal.coverActive(readCount =/= 0.U(2), "cover_axi_read_outstanding")
+      DitDahE1Formal.coverActive(writeAwPending | writeWPending, "cover_axi_write_pending")
+      DitDahE1Formal.coverActive(arFire & rFire, "cover_axi_ar_r_same_cycle")
+      DitDahE1Formal.coverActive(awFire & bFire, "cover_axi_aw_b_same_cycle")
+      DitDahE1Formal.coverActive(retire & (trace.rs1Addr =/= 0.U(5)), "cover_retire_uses_rs1")
+      DitDahE1Formal.coverActive(trapEntry, "cover_trap_entry")
+      DitDahE1Formal.coverActive(mretRetire, "cover_mret_retire")
+      DitDahE1Formal.coverActive(intrEntry, "cover_interrupt_entry")
+      DitDahE1Formal.coverActive(intrEntry & maskExternal, "cover_interrupt_external")
+      DitDahE1Formal.coverActive(intrEntry & !maskExternal & maskSoftware, "cover_interrupt_software")
+      DitDahE1Formal.coverActive(intrEntry & !maskExternal & !maskSoftware, "cover_interrupt_timer")
+      DitDahE1Formal.coverActive(sleepWithIrq, "cover_sleep_with_irq")
+      if parameter.prefetchWindowBits > 0 then
+        DitDahE1Formal.coverActive(readCount === 2.U(2), "cover_prefetch_dual_outstanding")
+      if parameter.enableJtag then
+        DitDahE1Formal.coverActive(core.stateDebug, "cover_debug_halted")
+        DitDahE1Formal.coverActive(core.debugResetReq, "cover_debug_reset_req")

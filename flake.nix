@@ -412,8 +412,8 @@ optional ISA and fetch features. Individual flags override the selected profile.
 Use --prefetch-window-bits 0 to disable prefetch on its own.
 The default production build omits architectural trace ports. Use --trace
 or DITDAH_E1_ENABLE_TRACE=1 for RTL simulation, trace comparison, and RVFI.
-Use --formal-layers or DITDAH_E1_ENABLE_FORMAL_LAYERS=1 (with prefetchWindowBits=0
-and --no-jtag) to emit separated Formal/{Assume,Safety,Cover,Liveness} SVA collateral.
+Use --formal-layers or DITDAH_E1_ENABLE_FORMAL_LAYERS=1 to emit separated
+Formal/{Assume,Safety,Cover,Liveness} SVA collateral.
 The default build omits JTAG ports and debug logic. Use --jtag or
 DITDAH_E1_ENABLE_JTAG=1 to generate the optional debug configuration.
 EOF

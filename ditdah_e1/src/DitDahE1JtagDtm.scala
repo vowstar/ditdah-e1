@@ -45,6 +45,7 @@ object DitDahE1JtagDtm
     val launch = Wire(Bool())
     val acknowledged = Wire(Bool())
     val available = Wire(Bool())
+    val bridgeBusy = Wire(Bool())
     ResetScope.asyncActiveHigh(bridgeReset) {
       val toggle = RegInit(false.B)
       val payload = RegInit(0.B(41))
@@ -55,6 +56,7 @@ object DitDahE1JtagDtm
       ackSync := ackMeta
       available := !busy & !bridgeReset.asBool
       acknowledged := busy & (ackSync === toggle)
+      bridgeBusy := busy
       when(launch) {
         payload := drShift
         toggle := !toggle
@@ -118,3 +120,157 @@ object DitDahE1JtagDtm
     }
     io.tdo := tdo
     io.tdoEnable := (state === 4.U(4)) | (state === 11.U(4))
+
+    DitDahE1Formal.assume(parameter):
+      ResetScope.asyncActiveHigh(bridgeReset) {
+        val seenResp = RegInit(false.B)
+        val prevRespToggle = RegInit(false.B)
+        val prevRespAddr = RegInit(0.U(7))
+        val prevRespData = RegInit(0.U(32))
+        val prevRespOp = RegInit(0.U(2))
+        seenResp := true.B
+        prevRespToggle := io.responseToggle
+        prevRespAddr := io.responseAddr
+        prevRespData := io.responseData
+        prevRespOp := io.responseOp
+        val respUnchanged = seenResp & (io.responseToggle === prevRespToggle)
+        DitDahE1Formal.assumeActive(
+          !respUnchanged | (
+            (io.responseAddr === prevRespAddr) &
+              (io.responseData === prevRespData) &
+              (io.responseOp === prevRespOp)
+          ),
+          "dtm_assume_resp_stable"
+        )
+      }
+
+    DitDahE1Formal.safety(parameter):
+      val prevTapReset = RegInit(true.B)
+      val prevState = RegInit(0.U(4))
+      val prevTms = RegInit(true.B)
+      val prevIr = RegInit(1.U(5))
+      val prevSticky = RegInit(0.U(2))
+      val prevOutstanding = RegInit(false.B)
+      val tmsHist = RegInit(0.B(5))
+      prevTapReset := false.B
+      prevState := state
+      prevTms := io.tms
+      prevIr := activeInstruction
+      prevSticky := stickyStatus
+      prevOutstanding := outstanding
+      tmsHist := tmsHist.bits(3, 0) ## io.tms.asBits
+
+      val expectedNextState = Wire(UInt(4))
+      expectedNextState := 0.U(4)
+      for ((low, high), index) <- transitions.zipWithIndex do
+        when(prevState === index.U(4)) {
+          expectedNextState := prevTms.?(high.U(4), low.U(4))
+        }
+
+      DitDahE1Formal.assertActive(
+        !prevTapReset | (
+          (state === 0.U(4)) & (activeInstruction === 1.U(5)) &
+            !outstanding & (stickyStatus === 0.U(2))
+        ),
+        "dtm_reset_tap_state_clean"
+      )
+      DitDahE1Formal.assertActive(
+        prevTapReset | (state === expectedNextState),
+        "dtm_tap_transitions"
+      )
+      DitDahE1Formal.assertActive(
+        !(tmsHist === 0x1f.B(5)) | (state === 0.U(4)),
+        "dtm_tms_five_ones_resets"
+      )
+      DitDahE1Formal.assertActive(
+        io.tdoEnable === ((state === 4.U(4)) | (state === 11.U(4))),
+        "dtm_tdo_enable_shift_only"
+      )
+      DitDahE1Formal.assertActive(
+        !(!prevTapReset & (prevState === 0.U(4))) | (
+          (activeInstruction === 1.U(5)) & !outstanding & (stickyStatus === 0.U(2))
+        ),
+        "dtm_tlr_clears_state"
+      )
+      DitDahE1Formal.assertActive(
+        !(!prevTapReset & (prevState === 10.U(4))) | (irShift === 1.B(5)),
+        "dtm_capture_ir_loads_one"
+      )
+      DitDahE1Formal.assertActive(
+        !(!prevTapReset & (prevState === 3.U(4)) & (prevIr === 1.U(5))) |
+          (drShift === parameter.jtagIdcode.B(41)),
+        "dtm_capture_idcode"
+      )
+      DitDahE1Formal.assertActive(
+        !(!prevTapReset & (prevState === 3.U(4)) & (prevIr === 16.U(5))) | (
+          (drShift.bits(40, 32) === 0.B(9)) &
+            (drShift.bits(11, 10) === prevSticky.asBits) &
+            ((drShift.bits(31, 0) & BigInt("fffff3ff", 16).B(32)) === BigInt("00001071", 16).B(32))
+        ),
+        "dtm_capture_dtmcs"
+      )
+      DitDahE1Formal.assertActive(
+        stickyStatus =/= 1.U(2),
+        "dtm_sticky_status_legal"
+      )
+      DitDahE1Formal.assertActive(
+        !outstanding | ((io.requestOp === 1.U(2)) | (io.requestOp === 2.U(2))),
+        "dtm_outstanding_valid_op"
+      )
+
+      ResetScope.asyncActiveHigh(bridgeReset) {
+        val prevBridgeReset = RegInit(true.B)
+        val prevReqToggle = RegInit(false.B)
+        val prevReqAddr = RegInit(0.U(7))
+        val prevReqData = RegInit(0.U(32))
+        val prevReqOp = RegInit(0.U(2))
+        val prevLaunchState = RegInit(0.U(4))
+        val prevLaunchIr = RegInit(1.U(5))
+        val prevLaunchSticky = RegInit(0.U(2))
+        val prevLaunchOut = RegInit(false.B)
+        prevBridgeReset := false.B
+        prevReqToggle := io.requestToggle
+        prevReqAddr := io.requestAddr
+        prevReqData := io.requestData
+        prevReqOp := io.requestOp
+        prevLaunchState := state
+        prevLaunchIr := activeInstruction
+        prevLaunchSticky := stickyStatus
+        prevLaunchOut := outstanding
+
+        DitDahE1Formal.assertActive(
+          !prevBridgeReset | (!bridgeBusy & !io.requestToggle & (io.requestOp === 0.U(2))),
+          "dtm_reset_bridge_clean"
+        )
+        val reqUnchanged = !prevBridgeReset & (io.requestToggle === prevReqToggle)
+        DitDahE1Formal.assertActive(
+          !reqUnchanged | (
+            (io.requestAddr === prevReqAddr) &
+              (io.requestData === prevReqData) &
+              (io.requestOp === prevReqOp)
+          ),
+          "dtm_dmi_req_stable"
+        )
+        val reqToggled = !prevBridgeReset & (io.requestToggle =/= prevReqToggle)
+        DitDahE1Formal.assertActive(
+          !reqToggled | (
+            (prevLaunchState === 8.U(4)) &
+              (prevLaunchIr === 17.U(5)) &
+              (prevLaunchSticky === 0.U(2)) &
+              !prevLaunchOut &
+              ((io.requestOp === 1.U(2)) | (io.requestOp === 2.U(2)))
+          ),
+          "dtm_dmi_req_legal_launch"
+        )
+      }
+
+    DitDahE1Formal.cover(parameter):
+      DitDahE1Formal.coverActive(launch & (operation === 1.U(2)), "dtm_cover_launch_read")
+      DitDahE1Formal.coverActive(launch & (operation === 2.U(2)), "dtm_cover_launch_write")
+      DitDahE1Formal.coverActive(completing, "dtm_cover_complete")
+      DitDahE1Formal.coverActive(stickyStatus === 3.U(2), "dtm_cover_busy_sticky")
+      DitDahE1Formal.coverActive(
+        (state === 8.U(4)) & (activeInstruction === 16.U(5)) & drShift.bit(16) & (stickyStatus =/= 0.U(2)),
+        "dtm_cover_dmireset"
+      )
+      DitDahE1Formal.coverActive((state === 15.U(4)) & (irShift === 17.B(5)), "dtm_cover_ir_update_dmi")
