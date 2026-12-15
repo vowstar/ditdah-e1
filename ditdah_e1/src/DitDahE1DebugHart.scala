@@ -26,10 +26,10 @@ trait DitDahE1DebugHart:
       storeWDone: Reg[Bool],
       state: Reg[UInt],
       straddleLowHalfword: Reg[Bits],
-      memPcReg: Reg[UInt],
       memInstrReg: Reg[Bits],
       memLenReg: Reg[UInt],
-      memNextPcReg: Reg[UInt],
+      memCompressedReg: Option[Reg[Bool]],
+      memNextPc: Referable[UInt],
       memAddrReg: Reg[UInt],
       memRdReg: Reg[Bits],
       memFunct3Reg: Reg[UInt],
@@ -349,8 +349,8 @@ trait DitDahE1DebugHart:
     }
     when(debugStepActive & loadResponseOk) {
       state := CoreState.DEBUG.U(3)
-      pc := memNextPcReg
-      debugDpc := memNextPcReg
+      pc := memNextPc
+      debugDpc := memNextPc
       debugDcsr := (
         debugDcsr.asBits.bits(31, 9) ##
         DebugCause.STEP.B(3) ##
@@ -360,8 +360,8 @@ trait DitDahE1DebugHart:
     }
     when(debugStepActive & storeResponseOk) {
       state := CoreState.DEBUG.U(3)
-      pc := memNextPcReg
-      debugDpc := memNextPcReg
+      pc := memNextPc
+      debugDpc := memNextPc
       debugDcsr := (
         debugDcsr.asBits.bits(31, 9) ##
         DebugCause.STEP.B(3) ##
@@ -421,7 +421,7 @@ trait DitDahE1DebugHart:
       ).asUInt
     }
     when(dm.haltReq & stateLoad & (loadResponseOk | loadResponseError)) {
-      val haltPc = loadResponseError.?(trapVector, memNextPcReg)
+      val haltPc = loadResponseError.?(trapVector, memNextPc)
       state := CoreState.DEBUG.U(3)
       pc := haltPc
       debugDpc := haltPc
@@ -432,7 +432,7 @@ trait DitDahE1DebugHart:
       ).asUInt
     }
     when(dm.haltReq & stateStore & (storeResponseOk | storeResponseError)) {
-      val haltPc = storeResponseError.?(trapVector, memNextPcReg)
+      val haltPc = storeResponseError.?(trapVector, memNextPc)
       state := CoreState.DEBUG.U(3)
       pc := haltPc
       debugDpc := haltPc
@@ -461,12 +461,11 @@ trait DitDahE1DebugHart:
       storeAwDone := false.B
       storeWDone := false.B
       straddleLowHalfword := 0.B(16)
-      memPcReg := 0.U(parameter.xlen)
       memInstrReg := 0.B(parameter.xlen)
       memLenReg := 0.U(3)
-      memNextPcReg := 0.U(parameter.xlen)
+      memCompressedReg.foreach(_ := false.B)
       memAddrReg := 0.U(parameter.xlen)
-      memRdReg := 0.B(5)
+      memRdReg := 0.B(4)
       memFunct3Reg := 0.U(3)
       memStoreDataReg := 0.B(parameter.xlen)
       memStoreBeReg := 0.U(4)

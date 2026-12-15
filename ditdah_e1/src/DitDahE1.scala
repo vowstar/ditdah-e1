@@ -19,6 +19,452 @@ object DitDahE1Module
 
   override def moduleName(parameter: DitDahE1Parameter): String = "DitDahE1"
 
+  private def reverseBits32(v: Referable[Bits])(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext
+  ): Node[Bits] =
+    (0 until 32).map(i => v.bits(i, i)).reduce(_ ## _)
+
+  private def connectCsrUpdates(
+      parameter: DitDahE1Parameter,
+      stateSleep: Referable[Bool],
+      fetchResponseError: Referable[Bool],
+      loadResponseError: Referable[Bool],
+      storeResponseError: Referable[Bool],
+      loadResponseOk: Referable[Bool],
+      storeResponseOk: Referable[Bool],
+      commitNonMem: Referable[Bool],
+      execTrap: Referable[Bool],
+      csrWriteEnable: Referable[Bool],
+      isMret: Referable[Bool],
+      irqTrapPending: Referable[Bool],
+      postCommitIrqTrapPending: Referable[Bool],
+      csrAddr: Referable[Bits],
+      csrWriteData: Referable[Bits],
+      postCommitMstatus: Referable[Bits],
+      irqCause: Referable[Bits],
+      postCommitIrqCause: Referable[Bits],
+      standardTrapCause: Referable[Bits],
+      standardTrapValue: Referable[UInt],
+      pc: Referable[UInt],
+      memNextPc: Referable[UInt],
+      alignedExecNextPc: Referable[UInt],
+      memAddrReg: Referable[UInt],
+      csrMstatus: Reg[Bits],
+      csrMie: Reg[Bits],
+      csrMtvec: Reg[UInt],
+      csrMscratch: Reg[Bits],
+      csrMepc: Reg[UInt],
+      csrMcause: Reg[Bits],
+      csrMtval: Reg[UInt]
+  )(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext,
+      ClockScope,
+      ResetScope
+  ): Unit =
+    val takeSleepIrq   = stateSleep & irqTrapPending
+    val takeMemIrq     = (loadResponseOk | storeResponseOk) & irqTrapPending
+    val takeCommitTrap = commitNonMem & execTrap
+    val takeCommitIrq  = commitNonMem & !execTrap & postCommitIrqTrapPending
+    val takeAnyTrapIrq =
+      takeSleepIrq | fetchResponseError | loadResponseError | storeResponseError |
+      takeMemIrq | takeCommitTrap | takeCommitIrq
+    val commitCsrWrite = commitNonMem & !execTrap & csrWriteEnable
+    val commitMret     = commitNonMem & !execTrap & isMret
+
+    val wrMstatus  = commitCsrWrite & (csrAddr === CsrAddr.MSTATUS.B(12))
+    val wrMie      = commitCsrWrite & (csrAddr === CsrAddr.MIE.B(12))
+    val wrMtvec    = commitCsrWrite & (csrAddr === CsrAddr.MTVEC.B(12))
+    val wrMscratch = commitCsrWrite & (csrAddr === CsrAddr.MSCRATCH.B(12))
+    val wrMepc     = commitCsrWrite & (csrAddr === CsrAddr.MEPC.B(12))
+    val wrMcause   = commitCsrWrite & (csrAddr === CsrAddr.MCAUSE.B(12))
+    val wrMtval    = commitCsrWrite & (csrAddr === CsrAddr.MTVAL.B(12))
+
+    when(takeAnyTrapIrq | commitMret | wrMstatus) {
+      when(wrMstatus) { csrMstatus := writableMstatus(csrWriteData) }
+      when(commitMret) { csrMstatus := mretMstatus(csrMstatus) }
+      when(takeAnyTrapIrq) {
+        csrMstatus := takeCommitIrq.?(trapMstatus(postCommitMstatus), trapMstatus(csrMstatus))
+      }
+    }
+    when(wrMie) {
+      csrMie := (csrWriteData & 0x888.B(parameter.xlen)).bits(parameter.xlen - 1, 0)
+    }
+    when(wrMtvec) {
+      csrMtvec := (csrWriteData.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
+    }
+    when(wrMscratch) {
+      csrMscratch := csrWriteData
+    }
+    when(takeAnyTrapIrq | wrMepc) {
+      val nextMepc = Wire(UInt(parameter.xlen))
+      nextMepc := pc
+      when(wrMepc) { nextMepc := csrWriteData.asUInt }
+      when(takeMemIrq) { nextMepc := memNextPc }
+      when(takeCommitIrq) { nextMepc := isMret.?(csrMepc, alignedExecNextPc) }
+      when(takeSleepIrq | fetchResponseError | loadResponseError | storeResponseError) {
+        nextMepc := pc
+      }
+      csrMepc := (nextMepc.asBits.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
+    }
+    when(takeAnyTrapIrq | wrMcause) {
+      csrMcause := standardTrapCause
+      when(wrMcause) { csrMcause := csrWriteData }
+      when(takeSleepIrq | takeMemIrq) { csrMcause := irqCause }
+      when(fetchResponseError) { csrMcause := 1.B(parameter.xlen) }
+      when(loadResponseError) { csrMcause := 5.B(parameter.xlen) }
+      when(storeResponseError) { csrMcause := 7.B(parameter.xlen) }
+      when(takeCommitIrq) { csrMcause := postCommitIrqCause }
+    }
+    when(takeAnyTrapIrq | wrMtval) {
+      csrMtval := standardTrapValue
+      when(wrMtval) { csrMtval := csrWriteData.asUInt }
+      when(takeSleepIrq | takeMemIrq | takeCommitIrq) { csrMtval := 0.U(parameter.xlen) }
+      when(fetchResponseError) { csrMtval := pc }
+      when(loadResponseError | storeResponseError) { csrMtval := memAddrReg }
+    }
+
+  private def connectMultiply(
+      parameter: DitDahE1Parameter,
+      fetchResponseOk: Referable[Bool],
+      stateStraddle: Referable[Bool],
+      stateRun: Referable[Bool],
+      straddled32: Referable[Bool],
+      isMultiply: Referable[Bool],
+      regAccessIllegal: Referable[Bool],
+      debugHaltReq: Referable[Bool],
+      debugResetReq: Referable[Bool],
+      funct3: Referable[Bits],
+      rs1Data: Referable[UInt],
+      rs2Data: Referable[UInt],
+      fetchRequest: Wire[Bool],
+      instrRdata: Wire[Bits],
+      instrReady: Wire[Bool],
+      execWdata: Wire[UInt]
+  )(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext,
+      ClockScope,
+      ResetScope
+  ): Unit =
+    val active = RegInit(false.B)
+    val count = Reg(UInt(6))
+    val upper = Reg(Bits(33))
+    val lower = Reg(Bits(32))
+    val saveMultiplyFields = parameter.isolateMultiplyOperands && !parameter.enableC
+    val instructionWord = Reg(Bits(if saveMultiplyFields then 14 else 32))
+    val finished = count === 32.U(6)
+    val cancel = debugHaltReq | debugResetReq
+    val start = !active & fetchResponseOk & (stateStraddle | (stateRun & !straddled32)) &
+      isMultiply & !regAccessIllegal & !cancel
+    when(start) {
+      active := true.B
+      count := 0.U(6)
+      upper := 0.B(33)
+      lower := rs2Data.asBits
+      if parameter.fastSmallMultiply then
+        val narrow = (funct3 === 0.B(3)) & ((rs1Data.asBits | rs2Data.asBits).bits(31, 9) === 0.B(23))
+        when(narrow) {
+          val product = if parameter.isolateMultiplyOperands then
+            val smallLeft = isMultiply.?(rs1Data.asBits.bits(8, 0).asUInt, 0.U(9))
+            val smallRight = isMultiply.?(rs2Data.asBits.bits(8, 0).asUInt, 0.U(9))
+            smallLeft * smallRight
+          else rs1Data.asBits.bits(8, 0).asUInt * rs2Data.asBits.bits(8, 0).asUInt
+          lower := 0.B(14) ## product.asBits
+          count := 32.U(6)
+        }
+      if saveMultiplyFields then
+        instructionWord := instrRdata.bits(23, 20) ## instrRdata.bits(18, 15) ##
+          instrRdata.bits(13, 12) ## instrRdata.bits(10, 7)
+      else instructionWord := instrRdata
+      instrReady := false.B
+    }
+    when(active) {
+      fetchRequest := false.B
+      if saveMultiplyFields then
+        instrRdata := 1.B(7) ## 0.B(1) ## instructionWord.bits(13, 10) ##
+          0.B(1) ## instructionWord.bits(9, 6) ## 0.B(1) ## instructionWord.bits(5, 4) ##
+          0.B(1) ## instructionWord.bits(3, 0) ## 0x33.B(7)
+      else instrRdata := instructionWord
+      instrReady := finished & !cancel
+      when(finished | cancel) {
+        active := false.B
+      }.otherwise {
+        val signedLeft = (funct3 === 1.B(3)) | (funct3 === 2.B(3))
+        val multiplicand = if parameter.isolateMultiplyOperands then active.?(rs1Data, 0.U(32)).asBits else rs1Data.asBits
+        val sign = if parameter.isolateMultiplyOperands then signedLeft & multiplicand.bit(31)
+          else signedLeft & rs1Data.asBits.bit(31)
+        val bits = parameter.multiplyBitsPerCycle
+        val sum = if bits == 1 then
+          val term = lower.bit(0).?((sign.asBits ## sign.asBits ## multiplicand).asUInt, 0.U(34))
+          val extended = (upper.bits(32, 32) ## upper).asUInt
+          val subtract = (count === 31.U(6)) & (funct3 === 1.B(3))
+          subtract.?(extended - term, extended + term).asBits
+        else
+          val lastSigned = (count === (32 - bits).U(6)) & (funct3 === 1.B(3)) & lower.bit(bits - 1)
+          val digit = (lastSigned.asBits ## lower.bits(bits - 1, 0)).asSInt
+          val term = (sign.asBits ## multiplicand).asSInt * digit
+          val extended = ((0 to bits).map(_ => upper.bits(32, 32)).reduce(_ ## _) ## upper).asUInt
+          (extended + term.asBits.asUInt).asBits
+        upper := sum.bits(32 + bits, bits)
+        lower := sum.bits(bits - 1, 0) ## lower.bits(31, bits)
+        count := (count + bits.U(6)).asBits.bits(5, 0).asUInt
+      }
+    }
+    when(isMultiply) {
+      execWdata := (funct3 === 0.B(3)).?(lower.asUInt, upper.bits(31, 0).asUInt)
+    }
+
+  private def connectMemFormat(
+      parameter: DitDahE1Parameter,
+      isStore: Referable[Bool],
+      funct3: Referable[Bits],
+      memAddr: Referable[UInt],
+      rs2Data: Referable[UInt],
+      axiRData: Referable[UInt],
+      memAddrReg: Referable[UInt],
+      memFunct3Reg: Referable[UInt],
+      storeData: Wire[Bits],
+      storeBe: Wire[UInt],
+      loadByte: Wire[Bits],
+      loadHalf: Wire[Bits],
+      loadWdata: Wire[Bits],
+      loadMemMask: Wire[UInt]
+  )(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext
+  ): Unit =
+    storeData := 0.B(parameter.xlen)
+    storeBe := 0.U(4)
+    when(isStore) {
+      when(funct3 === 0.B(3)) {
+        when(memAddr.asBits.bits(1, 0) === 0.B(2)) {
+          storeData := 0.B(24) ## rs2Data.asBits.bits(7, 0)
+          storeBe := 1.U(4)
+        }
+        when(memAddr.asBits.bits(1, 0) === 1.B(2)) {
+          storeData := 0.B(16) ## rs2Data.asBits.bits(7, 0) ## 0.B(8)
+          storeBe := 2.U(4)
+        }
+        when(memAddr.asBits.bits(1, 0) === 2.B(2)) {
+          storeData := 0.B(8) ## rs2Data.asBits.bits(7, 0) ## 0.B(16)
+          storeBe := 4.U(4)
+        }
+        when(memAddr.asBits.bits(1, 0) === 3.B(2)) {
+          storeData := rs2Data.asBits.bits(7, 0) ## 0.B(24)
+          storeBe := 8.U(4)
+        }
+      }
+      when(funct3 === 1.B(3)) {
+        when(!memAddr.asBits.bit(1)) {
+          storeData := 0.B(16) ## rs2Data.asBits.bits(15, 0)
+          storeBe := 3.U(4)
+        }
+        when(memAddr.asBits.bit(1)) {
+          storeData := rs2Data.asBits.bits(15, 0) ## 0.B(16)
+          storeBe := 0xc.U(4)
+        }
+      }
+      when(funct3 === 2.B(3)) {
+        storeData := rs2Data.asBits
+        storeBe := 0xf.U(4)
+      }
+    }
+    loadByte := axiRData.asBits.bits(7, 0)
+    when(memAddrReg.asBits.bits(1, 0) === 1.B(2)) {
+      loadByte := axiRData.asBits.bits(15, 8)
+    }
+    when(memAddrReg.asBits.bits(1, 0) === 2.B(2)) {
+      loadByte := axiRData.asBits.bits(23, 16)
+    }
+    when(memAddrReg.asBits.bits(1, 0) === 3.B(2)) {
+      loadByte := axiRData.asBits.bits(31, 24)
+    }
+    loadHalf := memAddrReg.asBits.bit(1).?(axiRData.asBits.bits(31, 16), axiRData.asBits.bits(15, 0))
+    loadWdata := axiRData.asBits
+    when(memFunct3Reg === 0.U(3)) {
+      loadWdata := loadByte.bit(7).?(0xffffff.B(24), 0.B(24)) ## loadByte
+    }
+    when(memFunct3Reg === 1.U(3)) {
+      loadWdata := loadHalf.bit(15).?(0xffff.B(16), 0.B(16)) ## loadHalf
+    }
+    when(memFunct3Reg === 4.U(3)) {
+      loadWdata := 0.B(24) ## loadByte
+    }
+    when(memFunct3Reg === 5.U(3)) {
+      loadWdata := 0.B(16) ## loadHalf
+    }
+    loadMemMask := 0.U(4)
+    when((memFunct3Reg === 0.U(3)) | (memFunct3Reg === 4.U(3))) {
+      when(memAddrReg.asBits.bits(1, 0) === 0.B(2)) { loadMemMask := 1.U(4) }
+      when(memAddrReg.asBits.bits(1, 0) === 1.B(2)) { loadMemMask := 2.U(4) }
+      when(memAddrReg.asBits.bits(1, 0) === 2.B(2)) { loadMemMask := 4.U(4) }
+      when(memAddrReg.asBits.bits(1, 0) === 3.B(2)) { loadMemMask := 8.U(4) }
+    }
+    when((memFunct3Reg === 1.U(3)) | (memFunct3Reg === 5.U(3))) {
+      loadMemMask := memAddrReg.asBits.bit(1).?(0xc.U(4), 3.U(4))
+    }
+    when(memFunct3Reg === 2.U(3)) {
+      loadMemMask := 0xf.U(4)
+    }
+
+  private def connectPrefetchUnit(
+      parameter: DitDahE1Parameter,
+      instrAddr: Referable[UInt],
+      stateRun: Referable[Bool],
+      fetchRequest: Referable[Bool],
+      fetchOutstanding: Referable[Bool],
+      memOutstanding: Referable[Bool],
+      pcHalfwordHigh: Referable[Bool],
+      fetchResponseOk: Referable[Bool],
+      memAddrReg: Referable[UInt],
+      stateStore: Referable[Bool],
+      stateIrq: Referable[Bool],
+      stateDebug: Referable[Bool],
+      debugResetReq: Referable[Bool],
+      debugHaltReq: Referable[Bool],
+      commitNow: Referable[Bool],
+      isFence: Referable[Bool],
+      fetchArFire: Referable[Bool],
+      loadArFire: Referable[Bool],
+      axiArReady: Referable[Bool],
+      axiRValid: Referable[Bool],
+      axiRData: Referable[UInt],
+      axiRResp: Referable[UInt],
+      instrRdata: Wire[Bits],
+      prefetchClaim: Wire[Bool],
+      specOwnsResponse: Wire[Bool],
+      fetchAcceptsResponse: Wire[Bool],
+      prefetchOffer: Wire[Bool],
+      prefetchBusy: Wire[Bool],
+      prefetchAddress: Wire[UInt],
+      prefetchAccepts: Wire[Bool],
+      fetchArValid: Wire[Bool],
+      fetchResponseFire: Wire[Bool],
+      fetchResponseError: Wire[Bool]
+  )(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext,
+      ClockScope,
+      ResetScope
+  ): Unit =
+    val bits = parameter.prefetchWindowBits
+    val base = (parameter.resetVector >>> bits).B(32 - bits)
+    val specFirst = RegInit(false.B)
+    val offer = RegInit(false.B)
+    val pending = RegInit(false.B)
+    val held = RegInit(false.B)
+    val stale = RegInit(false.B)
+    val offset = Reg(Bits(bits - 2))
+    val data = Reg(Bits(32))
+    val error = Reg(Bool())
+    val inWindow = instrAddr.asBits.bits(31, bits) === base
+    val current = instrAddr.asBits.bits(bits - 1, 2)
+    val reused = Wire(Bool())
+    val upper = Wire(Bits(16))
+    reused := false.B
+    upper := 0.B(16)
+    if parameter.enableC then
+      val saved = RegInit(false.B)
+      val tag = Reg(Bits(bits - 2))
+      val half = Reg(Bits(16))
+      reused := saved & stateRun & fetchRequest & !fetchOutstanding & pcHalfwordHigh & inWindow & (current === tag)
+      upper := half
+      when(fetchResponseOk & !reused & inWindow) {
+        saved := true.B
+        tag := current
+        half := instrRdata.bits(31, 16)
+      }
+      val modifies = (memAddrReg.asBits.bits(31, bits) === base) & (memAddrReg.asBits.bits(bits - 1, 2) === tag)
+      when((stateStore & modifies) | debugResetReq | debugHaltReq | (commitNow & isFence)) { saved := false.B }
+    val hit = !reused & inWindow & (offset === current) & !stale & fetchRequest & !fetchOutstanding
+    val lastWord = current === ((BigInt(1) << (bits - 2)) - 1).B(bits - 2)
+    val nextOffset = (current.asUInt + 1.U(bits - 2)).asBits.bits(bits - 3, 0)
+    val claim = hit & pending
+    val chain = (claim | (held & hit)) & !lastWord
+    prefetchClaim := claim
+    val issued = offer & axiArReady
+    val canReceive = (pending | issued) & (specFirst | (!fetchOutstanding & !memOutstanding))
+    specOwnsResponse := pending & (specFirst | (!fetchOutstanding & !memOutstanding))
+    fetchAcceptsResponse := (fetchOutstanding | fetchArFire) & !specOwnsResponse
+    val receive = canReceive & axiRValid
+    val served = hit & (held | receive)
+    val fault = held.?(error, axiRResp =/= 0.U(2))
+    val storeHits = (memAddrReg.asBits.bits(31, bits) === base) & (memAddrReg.asBits.bits(bits - 1, 2) === offset)
+    val invalidate = (stateStore & storeHits) | stateIrq | stateDebug | debugResetReq | debugHaltReq |
+      (commitNow & isFence)
+    prefetchOffer := offer | chain
+    prefetchBusy := offer
+    prefetchAddress := (base ## chain.?(nextOffset, offset) ## 0.B(2)).asUInt
+    prefetchAccepts := canReceive
+    fetchArValid := !reused & fetchRequest & !fetchOutstanding & !offer & !held & !(pending & hit)
+    fetchResponseFire := (fetchAcceptsResponse & axiRValid) | served | reused
+    fetchResponseError := (fetchAcceptsResponse & axiRValid & (axiRResp =/= 0.U(2))) | (served & fault)
+    when(held & hit) { instrRdata := data }
+    when(held & !hit & fetchRequest & !reused) { held := false.B }
+    when(reused) { instrRdata := upper ## 0.B(16) }
+    when(fetchArFire) {
+      held := false.B
+      when(inWindow & !lastWord & (!pending | receive)) {
+        offset := nextOffset
+        offer := true.B
+        stale := false.B
+      }
+    }
+    when(issued) {
+      offer := false.B
+      pending := true.B
+    }
+    when(receive) {
+      val holdReceive = !hit & !stale & !fetchArFire
+      pending := false.B
+      held := holdReceive
+      when(holdReceive) {
+        data := axiRData.asBits
+        error := axiRResp =/= 0.U(2)
+      }
+    }
+    when(pending & (fetchArFire | loadArFire)) { specFirst := !receive }
+    when(receive) { specFirst := false.B }
+    when(claim) { pending := false.B }
+    when(served) { held := false.B }
+    when(chain) {
+      stale := false.B
+      offset := nextOffset
+      offer := !axiArReady
+      pending := axiArReady
+    }
+    when(invalidate) {
+      held := false.B
+      stale := true.B
+    }
+
   def architecture(parameter: DitDahE1Parameter) =
     val io = summon[Interface[DitDahE1IO]]
     val probe = summon[ProbeInterface[DitDahE1Probe]]
@@ -68,15 +514,14 @@ object DitDahE1Module
     val storeWDone  = RegInit(false.B)
     val state    = RegInit(CoreState.RESET.U(3))
     val straddleLowHalfword = RegInit(0.B(16))
-    val memPcReg         = RegInit(0.U(parameter.xlen))
     val memInstrReg      = RegInit(0.B(parameter.xlen))
     val memLenReg        = RegInit(0.U(3))
-    val memNextPcReg     = RegInit(0.U(parameter.xlen))
-    val memAddrReg       = RegInit(0.U(parameter.xlen))
-    val memRdReg         = RegInit(0.B(5))
-    val memFunct3Reg     = RegInit(0.U(3))
-    val memStoreDataReg  = RegInit(0.B(parameter.xlen))
-    val memStoreBeReg    = RegInit(0.U(4))
+    val memCompressedReg = Option.when(parameter.enableC)(RegInit(false.B))
+    val memAddrReg       = Reg(UInt(parameter.xlen))
+    val memRdReg         = Reg(Bits(4))
+    val memFunct3Reg     = Reg(UInt(3))
+    val memStoreDataReg  = Reg(Bits(parameter.xlen))
+    val memStoreBeReg    = Reg(UInt(4))
     val irqCauseReg      = RegInit(0.B(parameter.xlen))
     val csrMstatus       = RegInit(0.B(parameter.xlen))
     val csrMie           = RegInit(0.B(parameter.xlen))
@@ -210,11 +655,6 @@ object DitDahE1Module
     val loadHalf          = Wire(Bits(16))
     val loadWdata         = Wire(Bits(parameter.xlen))
     val loadMemMask       = Wire(UInt(4))
-    val rs1SignedOrder    = Wire(UInt(parameter.xlen))
-    val rs2SignedOrder    = Wire(UInt(parameter.xlen))
-    val imm12SignedOrder  = Wire(UInt(parameter.xlen))
-    val sraImmWdata       = Wire(UInt(parameter.xlen))
-    val sraRegWdata       = Wire(UInt(parameter.xlen))
     val isLui             = Wire(Bool())
     val isAuipc           = Wire(Bool())
     val isJal             = Wire(Bool())
@@ -341,98 +781,42 @@ object DitDahE1Module
     prefetchBusy := false.B
     prefetchAddress := 0.U(32)
     prefetchAccepts := false.B
-    def connectPrefetch(): Unit =
-      val bits = parameter.prefetchWindowBits
-      val base = (parameter.resetVector >>> bits).B(32 - bits)
-      // A redirected fetch or data read can queue behind a speculative read.
-      val specFirst = RegInit(false.B)
-      val offer = RegInit(false.B)
-      val pending = RegInit(false.B)
-      val held = RegInit(false.B)
-      val stale = RegInit(false.B)
-      val offset = Reg(Bits(bits - 2))
-      val data = Reg(Bits(32))
-      val error = Reg(Bool())
-      val inWindow = instrAddr.asBits.bits(31, bits) === base
-      val current = instrAddr.asBits.bits(bits - 1, 2)
-      val reused = Wire(Bool())
-      val upper = Wire(Bits(16))
-      reused := false.B
-      upper := 0.B(16)
-      if parameter.enableC then
-        val saved = RegInit(false.B)
-        val tag = Reg(Bits(bits - 2))
-        val half = Reg(Bits(16))
-        reused := saved & stateRun & fetchRequest & !fetchOutstanding & pcHalfwordHigh & inWindow & (current === tag)
-        upper := half
-        when(fetchResponseOk & !reused & inWindow) {
-          saved := true.B
-          tag := current
-          half := instrRdata.bits(31, 16)
-        }
-        val modifies = (memAddrReg.asBits.bits(31, bits) === base) & (memAddrReg.asBits.bits(bits - 1, 2) === tag)
-        when((stateStore & modifies) | debugResetReq | debugHaltReq | (commitNow & isFence)) { saved := false.B }
-      val hit = !reused & inWindow & (offset === current) & !stale & fetchRequest & !fetchOutstanding
-      val lastWord = current === ((BigInt(1) << (bits - 2)) - 1).B(bits - 2)
-      val nextOffset = (current.asUInt + 1.U(bits - 2)).asBits.bits(bits - 3, 0)
-      // Transfer an outstanding read to the core when its predicted address is requested.
-      val claim = hit & pending
-      val chain = (claim | (held & hit)) & !lastWord
-      prefetchClaim := claim
-      val issued = offer & axiAr.ready
-      val canReceive = (pending | issued) & (specFirst | (!fetchOutstanding & !memOutstanding))
-      specOwnsResponse := pending & (specFirst | (!fetchOutstanding & !memOutstanding))
-      fetchAcceptsResponse := (fetchOutstanding | fetchArFire) & !specOwnsResponse
-      val receive = canReceive & axiR.valid
-      val served = hit & (held | receive)
-      val fault = held.?(error, axiR.bits.resp =/= 0.U(2))
-      val storeHits = (memAddrReg.asBits.bits(31, bits) === base) & (memAddrReg.asBits.bits(bits - 1, 2) === offset)
-      val invalidate = (stateStore & storeHits) | stateIrq | stateDebug | debugResetReq | debugHaltReq |
-        (commitNow & isFence)
-      prefetchOffer := offer | chain
-      prefetchBusy := offer
-      prefetchAddress := (base ## chain.?(nextOffset, offset) ## 0.B(2)).asUInt
-      prefetchAccepts := canReceive
-      fetchArValid := !reused & fetchRequest & !fetchOutstanding & !offer & !held & !(pending & hit)
-      fetchResponseFire := (fetchAcceptsResponse & axiR.valid) | served | reused
-      fetchResponseError := (fetchAcceptsResponse & axiR.valid & (axiR.bits.resp =/= 0.U(2))) | (served & fault)
-      when(held & hit) { instrRdata := data }
-      when(held & !hit & fetchRequest & !reused) { held := false.B }
-      when(reused) { instrRdata := upper ## 0.B(16) }
-      when(fetchArFire) {
-        held := false.B
-        when(inWindow & !lastWord & (!pending | receive)) {
-          offset := nextOffset
-          offer := true.B
-          stale := false.B
-        }
-      }
-      when(issued) {
-        offer := false.B
-        pending := true.B
-      }
-      when(receive) {
-        pending := false.B
-        held := !hit & !stale & !fetchArFire
-        data := axiR.bits.data.asBits
-        error := axiR.bits.resp =/= 0.U(2)
-      }
-      when(pending & (fetchArFire | loadArFire)) { specFirst := !receive }
-      when(receive) { specFirst := false.B }
-      when(claim) { pending := false.B }
-      when(served) { held := false.B }
-      when(chain) {
-        stale := false.B
-        offset := nextOffset
-        offer := !axiAr.ready
-        pending := axiAr.ready
-      }
-      when(invalidate) {
-        held := false.B
-        stale := true.B
-      }
-
-    if parameter.prefetchWindowBits > 0 then connectPrefetch()
+    if parameter.prefetchWindowBits > 0 then
+      connectPrefetchUnit(
+        parameter,
+        instrAddr,
+        stateRun,
+        fetchRequest,
+        fetchOutstanding,
+        memOutstanding,
+        pcHalfwordHigh,
+        fetchResponseOk,
+        memAddrReg,
+        stateStore,
+        stateIrq,
+        stateDebug,
+        debugResetReq,
+        debugHaltReq,
+        commitNow,
+        isFence,
+        fetchArFire,
+        loadArFire,
+        axiAr.ready,
+        axiR.valid,
+        axiR.bits.data,
+        axiR.bits.resp,
+        instrRdata,
+        prefetchClaim,
+        specOwnsResponse,
+        fetchAcceptsResponse,
+        prefetchOffer,
+        prefetchBusy,
+        prefetchAddress,
+        prefetchAccepts,
+        fetchArValid,
+        fetchResponseFire,
+        fetchResponseError
+      )
 
     loadArValid := !prefetchBusy & stateLoad & !memOutstanding
     loadArFire := loadArValid & axiAr.ready
@@ -460,6 +844,10 @@ object DitDahE1Module
     pcPlus2 := (pc + 2.U(parameter.xlen)).asBits.bits(parameter.xlen - 1, 0).asUInt
     pcPlus4 := (pc + 4.U(parameter.xlen)).asBits.bits(parameter.xlen - 1, 0).asUInt
     sequentialPc := commitCompressed.?(pcPlus2, pcPlus4)
+    val memNextPc = Wire(UInt(parameter.xlen))
+    memNextPc := memCompressedReg.map(_.?(pcPlus2, pcPlus4)).getOrElse(pcPlus4)
+    val memRdReg5 = Wire(Bits(5))
+    memRdReg5 := 0.B(1) ## memRdReg
     instrAddr := stateStraddle.?(pcPlus2, pcFetchAddr)
     selectedInstr := instrCompressed.?(0.B(16) ## selectedHalfword, instrRdata)
     straddledInstr := instrRdata.bits(15, 0) ## straddleLowHalfword
@@ -513,7 +901,7 @@ object DitDahE1Module
     csrAddr := decodedInstr.bits(31, 20)
     isCsr := (opcode === 0x73.B(7)) & (funct3 =/= 0.B(3))
     isCsrImm := isCsr & funct3.bit(2)
-    csrOperand := isCsrImm.?(0.B(27) ## rs1Index, rs1Data.asBits)
+    csrOperand := isCsr.?(isCsrImm.?(0.B(27) ## rs1Index, rs1Data.asBits), 0.B(parameter.xlen))
     // CSR write attempt per Priv Spec v1.12 §9.4: CSRRW/CSRRWI always write;
     // CSRRS/CSRRC/CSRRSI/CSRRCI do NOT write iff rs1/uimm field (insn[19:15])
     // is 0. Using rs1Index (architectural), not runtime data, keeps the
@@ -550,8 +938,10 @@ object DitDahE1Module
     }
     trapVector := (csrMtvec.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
 
+    val csrAddrActive = Wire(Bits(12))
+    csrAddrActive := isCsr.?(csrAddr, 0.B(12))
     val (csrReadData, csrValid, csrReadOnly) =
-      csrReadSignals(csrAddr, csrMstatus, csrMie, csrMtvec.asBits, csrMscratch, csrMepc.asBits, csrMcause, csrMtval.asBits, irqMip, parameter)
+      csrReadSignals(csrAddrActive, csrMstatus, csrMie, csrMtvec.asBits, csrMscratch, csrMepc.asBits, csrMcause, csrMtval.asBits, irqMip, parameter)
 
     csrWriteData := csrReadData
     when((funct3 === 1.B(3)) | (funct3 === 5.B(3))) {
@@ -622,88 +1012,89 @@ object DitDahE1Module
       0.B(1)
     ).asUInt
     upperImm := (decodedInstr.bits(31, 12) ## 0.B(12)).asUInt
-    jalrTarget := ((rs1Data + imm12).asBits.bits(parameter.xlen - 1, 1) ## 0.B(1)).asUInt
-    memAddr := (isStore).?((rs1Data + immS).asBits.bits(parameter.xlen - 1, 0).asUInt, (rs1Data + imm12).asBits.bits(parameter.xlen - 1, 0).asUInt)
+    val isAluAddSub = (isAluImm & (funct3 === 0.B(3))) | (isAluReg & (funct3 === 0.B(3)))
+    val isAluCmp    = (isAluImm | isAluReg) & ((funct3 === 2.B(3)) | (funct3 === 3.B(3)))
+    val isShiftAdd  = if parameter.enableZba then
+      isOpReg & (funct7 === 0x10.B(7)) & !funct3.bit(0) & (funct3 =/= 0.B(3))
+    else false.B
+
+    // Shared 32-bit add/sub/address unit plus operand-isolated 32-bit magnitude comparator.
+    val aluRightUsesRs2  = (opcode === 0x33.B(7)) | (opcode === 0x63.B(7))
+    val aluRightUsesImmS = opcode === 0x23.B(7)
+    val aluSub = (opcode === 0x33.B(7)) & (funct3 === 0.B(3)) & funct7.bit(5)
+
+    val aluOpA = Wire(UInt(parameter.xlen))
+    aluOpA := rs1Data
+    if parameter.enableZba then
+      when(isShiftAdd) {
+        for amount <- 1 to 3 do
+          when(funct3 === (2 * amount).B(3)) {
+            aluOpA := (rs1Data.asBits.bits(31 - amount, 0) ## 0.B(amount)).asUInt
+          }
+      }
+    val aluOpB = aluRightUsesRs2.?(rs2Data, aluRightUsesImmS.?(immS, imm12))
+    val aluSum = aluSub.?(
+      (aluOpA - aluOpB).asBits.bits(parameter.xlen - 1, 0).asUInt,
+      (aluOpA + aluOpB).asBits.bits(parameter.xlen - 1, 0).asUInt
+    )
+    val isCmpOp = isAluCmp | (isBranch & funct3.bit(2))
+    val cmpSigned = (opcode === 0x63.B(7)).?(!funct3.bit(1), !funct3.bit(0))
+    val cmpLeft  = isCmpOp.?(rs1Data.asBits, 0.B(parameter.xlen))
+    val cmpRight = isCmpOp.?(aluRightUsesRs2.?(rs2Data.asBits, imm12.asBits), 0.B(parameter.xlen))
+    val cmpA = ((cmpLeft.bit(31) ^ cmpSigned).asBits ## cmpLeft.bits(30, 0)).asUInt
+    val cmpB = ((cmpRight.bit(31) ^ cmpSigned).asBits ## cmpRight.bits(30, 0)).asUInt
+    val aluLessThan = cmpA < cmpB
+    val memAddrLow2 = (rs1Data.asBits.bits(1, 0).asUInt + aluOpB.asBits.bits(1, 0).asUInt).asBits.bits(1, 0)
+
+    // Shared 32-bit PC-relative target adder (AUIPC, BRANCH, JAL) with operand isolation.
+    val usesPcAdder = isAuipc | isBranch | isJal
+    val pcAdderBase = usesPcAdder.?(pc, 0.U(parameter.xlen))
+    val pcAdderOffset = isAuipc.?(upperImm, isJal.?(immJ, isBranch.?(immB, 0.U(parameter.xlen))))
+    val pcTarget = (pcAdderBase + pcAdderOffset).asBits.bits(parameter.xlen - 1, 0).asUInt
+
+    jalrTarget := (aluSum.asBits.bits(parameter.xlen - 1, 1) ## 0.B(1)).asUInt
+    memAddr := aluSum
     memAlignedAddr := (memAddr.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
-    storeData := rs2Data.asBits
-    storeBe := 0.U(4)
-    when(isStore) {
-      when(funct3 === 0.B(3)) {
-        when(memAddr.asBits.bits(1, 0) === 0.B(2)) {
-          storeData := 0.B(24) ## rs2Data.asBits.bits(7, 0)
-          storeBe := 1.U(4)
-        }
-        when(memAddr.asBits.bits(1, 0) === 1.B(2)) {
-          storeData := 0.B(16) ## rs2Data.asBits.bits(7, 0) ## 0.B(8)
-          storeBe := 2.U(4)
-        }
-        when(memAddr.asBits.bits(1, 0) === 2.B(2)) {
-          storeData := 0.B(8) ## rs2Data.asBits.bits(7, 0) ## 0.B(16)
-          storeBe := 4.U(4)
-        }
-        when(memAddr.asBits.bits(1, 0) === 3.B(2)) {
-          storeData := rs2Data.asBits.bits(7, 0) ## 0.B(24)
-          storeBe := 8.U(4)
-        }
-      }
-      when(funct3 === 1.B(3)) {
-        when(!memAddr.asBits.bit(1)) {
-          storeData := 0.B(16) ## rs2Data.asBits.bits(15, 0)
-          storeBe := 3.U(4)
-        }
-        when(memAddr.asBits.bit(1)) {
-          storeData := rs2Data.asBits.bits(15, 0) ## 0.B(16)
-          storeBe := 0xc.U(4)
-        }
-      }
-      when(funct3 === 2.B(3)) {
-        storeData := rs2Data.asBits
-        storeBe := 0xf.U(4)
-      }
-    }
-    loadByte := axiR.bits.data.asBits.bits(7, 0)
-    when(memAddrReg.asBits.bits(1, 0) === 1.B(2)) {
-      loadByte := axiR.bits.data.asBits.bits(15, 8)
-    }
-    when(memAddrReg.asBits.bits(1, 0) === 2.B(2)) {
-      loadByte := axiR.bits.data.asBits.bits(23, 16)
-    }
-    when(memAddrReg.asBits.bits(1, 0) === 3.B(2)) {
-      loadByte := axiR.bits.data.asBits.bits(31, 24)
-    }
-    loadHalf := memAddrReg.asBits.bit(1).?(axiR.bits.data.asBits.bits(31, 16), axiR.bits.data.asBits.bits(15, 0))
-    loadWdata := axiR.bits.data.asBits
-    when(memFunct3Reg === 0.U(3)) {
-      loadWdata := loadByte.bit(7).?(0xffffff.B(24), 0.B(24)) ## loadByte
-    }
-    when(memFunct3Reg === 1.U(3)) {
-      loadWdata := loadHalf.bit(15).?(0xffff.B(16), 0.B(16)) ## loadHalf
-    }
-    when(memFunct3Reg === 4.U(3)) {
-      loadWdata := 0.B(24) ## loadByte
-    }
-    when(memFunct3Reg === 5.U(3)) {
-      loadWdata := 0.B(16) ## loadHalf
-    }
-    loadMemMask := 0.U(4)
-    when((memFunct3Reg === 0.U(3)) | (memFunct3Reg === 4.U(3))) {
-      when(memAddrReg.asBits.bits(1, 0) === 0.B(2)) { loadMemMask := 1.U(4) }
-      when(memAddrReg.asBits.bits(1, 0) === 1.B(2)) { loadMemMask := 2.U(4) }
-      when(memAddrReg.asBits.bits(1, 0) === 2.B(2)) { loadMemMask := 4.U(4) }
-      when(memAddrReg.asBits.bits(1, 0) === 3.B(2)) { loadMemMask := 8.U(4) }
-    }
-    when((memFunct3Reg === 1.U(3)) | (memFunct3Reg === 5.U(3))) {
-      loadMemMask := memAddrReg.asBits.bit(1).?(0xc.U(4), 3.U(4))
-    }
-    when(memFunct3Reg === 2.U(3)) {
-      loadMemMask := 0xf.U(4)
-    }
+    connectMemFormat(
+      parameter,
+      isStore,
+      funct3,
+      memAddr,
+      rs2Data,
+      axiR.bits.data,
+      memAddrReg,
+      memFunct3Reg,
+      storeData,
+      storeBe,
+      loadByte,
+      loadHalf,
+      loadWdata,
+      loadMemMask
+    )
     rs2Shamt := rs2Data.asBits.bits(4, 0).asUInt
-    rs1SignedOrder := ((~(rs1Data.asBits.bits(parameter.xlen - 1, parameter.xlen - 1))) ## rs1Data.asBits.bits(parameter.xlen - 2, 0)).asUInt
-    rs2SignedOrder := ((~(rs2Data.asBits.bits(parameter.xlen - 1, parameter.xlen - 1))) ## rs2Data.asBits.bits(parameter.xlen - 2, 0)).asUInt
-    imm12SignedOrder := ((~(imm12.asBits.bits(parameter.xlen - 1, parameter.xlen - 1))) ## imm12.asBits.bits(parameter.xlen - 2, 0)).asUInt
-    sraImmWdata := ((rs1Data.asBits.bits(parameter.xlen - 1, parameter.xlen - 1) ## rs1Data.asBits).asSInt >> shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
-    sraRegWdata := ((rs1Data.asBits.bits(parameter.xlen - 1, parameter.xlen - 1) ## rs1Data.asBits).asSInt >> rs2Shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
+
+    // Single operand-isolated 32-bit barrel shifter (handles SLL/SRL/SRA imm & reg).
+    val isShift    = (isAluImm | isAluReg) & ((funct3 === 1.B(3)) | (funct3 === 5.B(3)))
+    val shiftLeft  = funct3 === 1.B(3)
+    val shiftArith = funct7.bit(5)
+    val shiftAmt   = isShift.?(isAluReg.?(rs2Shamt, shamt), 0.U(5))
+    val shiftIn    = isShift.?(shiftLeft.?(reverseBits32(rs1Data.asBits), rs1Data.asBits), 0.B(32))
+    val shiftSign  = shiftArith & !shiftLeft & shiftIn.bit(31)
+    val shiftRaw   = ((shiftSign.asBits ## shiftIn).asSInt >> shiftAmt).asBits.bits(31, 0)
+    val shiftResult = shiftLeft.?(reverseBits32(shiftRaw), shiftRaw).asUInt
+
+    // Shared operand-isolated bitwise logic unit (XOR/OR/AND imm & reg).
+    val isAluLogic = (isAluImm | isAluReg) & ((funct3 === 4.B(3)) | (funct3 === 6.B(3)) | (funct3 === 7.B(3)))
+    val logicA = isAluLogic.?(rs1Data.asBits, 0.B(parameter.xlen))
+    val logicB = isAluLogic.?(isAluReg.?(rs2Data.asBits, imm12.asBits), 0.B(parameter.xlen))
+    val logicResult = Wire(UInt(parameter.xlen))
+    logicResult := (logicA & logicB).bits(parameter.xlen - 1, 0).asUInt
+    when(funct3 === 4.B(3)) {
+      logicResult := (logicA ^ logicB).bits(parameter.xlen - 1, 0).asUInt
+    }
+    when(funct3 === 6.B(3)) {
+      logicResult := (logicA | logicB).bits(parameter.xlen - 1, 0).asUInt
+    }
 
     isLui    := opcode === 0x37.B(7)
     isAuipc  := opcode === 0x17.B(7)
@@ -757,9 +1148,6 @@ object DitDahE1Module
     val fenceFunction = if parameter.enableZifencei then
       funct3.asBits.bits(2, 1) === 0.B(2)
     else funct3 === 0.B(3)
-    val isShiftAdd = if parameter.enableZba then
-      isOpReg & (funct7 === 0x10.B(7)) & !funct3.bit(0) & (funct3 =/= 0.B(3))
-    else false.B
     val isMultiply = if parameter.enableZmmul then
       (opcode === 0x33.B(7)) & (funct7 === 1.B(7)) & !funct3.bit(2)
     else false.B
@@ -776,12 +1164,12 @@ object DitDahE1Module
     rs1Illegal := rs1Index.bit(4)
     rs2Illegal := rs2Index.bit(4)
     loadMisaligned := isLoad & (
-      (((funct3 === 1.B(3)) | (funct3 === 5.B(3))) & memAddr.asBits.bit(0)) |
-      ((funct3 === 2.B(3)) & (memAddr.asBits.bits(1, 0) =/= 0.B(2)))
+      (((funct3 === 1.B(3)) | (funct3 === 5.B(3))) & memAddrLow2.bit(0)) |
+      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
     )
     storeMisaligned := isStore & (
-      ((funct3 === 1.B(3)) & memAddr.asBits.bit(0)) |
-      ((funct3 === 2.B(3)) & (memAddr.asBits.bits(1, 0) =/= 0.B(2)))
+      ((funct3 === 1.B(3)) & memAddrLow2.bit(0)) |
+      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
     )
     execUsesRd  := isLui | isAuipc | isJal | isJalr | isLoad | isAluImm | isAluReg | isShiftAdd | isMultiply | isCsr
     execUsesRs1 := isJalr | isBranch | isLoad | isStore | isAluImm | isAluReg | isShiftAdd | isMultiply | csrUsesRs1
@@ -789,8 +1177,11 @@ object DitDahE1Module
     execKnown   := isLui | isAuipc | isJal | isJalr | isBranch | isLoad | isStore | isAluImm | isAluReg | isShiftAdd | isMultiply | isFence | isEcall | isEbreak | isWfi | isMret | isCsr | isCNop
 
     val regAccessIllegal = (execUsesRd & rdIllegal) | (execUsesRs1 & rs1Illegal) | (execUsesRs2 & rs2Illegal)
+    // Target bit-1 misalignment depends only on low-bit offsets/sums, keeping the 33-bit adder off execWriteRd/ICGs.
+    val rdTargetMisaligned = if parameter.enableC then false.B else
+      ((isJal & immJ.asBits.bit(1)) | (isJalr & memAddrLow2.bit(1))) & !regAccessIllegal
     val targetMisaligned = if parameter.enableC then false.B else
-      (isJal | isJalr | (isBranch & branchTaken)) & !regAccessIllegal & execNextPc.asBits.bit(1)
+      rdTargetMisaligned | (isBranch & branchTaken & immB.asBits.bit(1) & !regAccessIllegal)
     val instructionTrap = !execKnown | csrIllegal | regAccessIllegal | targetMisaligned
     execTrap := instructionTrap | loadMisaligned | storeMisaligned | isEcall | isEbreak
     if parameter.enableJtag then
@@ -847,9 +1238,13 @@ object DitDahE1Module
           standardTrapValue := (0.B(16) ## commitInstr.bits(15, 0)).asUInt
         }
     }
-    when(targetMisaligned) {
-      standardTrapValue := execNextPc
-    }
+    if !parameter.enableC then
+      when((isJal & immJ.asBits.bit(1) | isBranch & immB.asBits.bit(1)) & !regAccessIllegal) {
+        standardTrapValue := pcTarget
+      }
+      when(isJalr & memAddrLow2.bit(1) & !regAccessIllegal) {
+        standardTrapValue := jalrTarget
+      }
     when(loadMisaligned | storeMisaligned) {
       standardTrapValue := memAddr
     }
@@ -859,158 +1254,47 @@ object DitDahE1Module
       execWdata := upperImm
     }
     when(isAuipc) {
-      execWdata := (pc + upperImm).asBits.bits(parameter.xlen - 1, 0).asUInt
+      execWdata := pcTarget
     }
     when(isJal | isJalr) {
       execWdata := sequentialPc
     }
-    when(isAluImm) {
-      when(funct3 === 0.B(3)) {
-        execWdata := (rs1Data + imm12).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 2.B(3)) {
-        execWdata := (rs1SignedOrder < imm12SignedOrder).?(1.U(parameter.xlen), 0.U(parameter.xlen))
-      }
-      when(funct3 === 3.B(3)) {
-        execWdata := (rs1Data < imm12).?(1.U(parameter.xlen), 0.U(parameter.xlen))
-      }
-      when(funct3 === 4.B(3)) {
-        execWdata := (rs1Data.asBits ^ imm12.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 6.B(3)) {
-        execWdata := (rs1Data.asBits | imm12.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 7.B(3)) {
-        execWdata := (rs1Data.asBits & imm12.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 1.B(3)) {
-        execWdata := (rs1Data << shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when((funct3 === 5.B(3)) & (funct7 === 0.B(7))) {
-        execWdata := (rs1Data >> shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when((funct3 === 5.B(3)) & (funct7 === 0x20.B(7))) {
-        execWdata := sraImmWdata
-      }
+    when(isAluAddSub | isShiftAdd) {
+      execWdata := aluSum
     }
-    val shiftedAdd = if parameter.enableZba then
-      val addLeft = Wire(UInt(32))
-      addLeft := rs1Data
-      when(isShiftAdd) {
-        for amount <- 1 to 3 do
-          when(funct3 === (2 * amount).B(3)) {
-            addLeft := (rs1Data.asBits.bits(31 - amount, 0) ## 0.B(amount)).asUInt
-          }
-      }
-      val addResult = (addLeft + rs2Data).asBits.bits(31, 0).asUInt
-      when(isShiftAdd) { execWdata := addResult }
-      Some(addResult)
-    else None
-    when(isAluReg) {
-      when((funct3 === 0.B(3)) & (funct7 === 0.B(7))) {
-        execWdata := shiftedAdd.getOrElse((rs1Data + rs2Data).asBits.bits(parameter.xlen - 1, 0).asUInt)
-      }
-      when((funct3 === 0.B(3)) & (funct7 === 0x20.B(7))) {
-        execWdata := (rs1Data - rs2Data).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 1.B(3)) {
-        execWdata := (rs1Data << rs2Shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 2.B(3)) {
-        execWdata := (rs1SignedOrder < rs2SignedOrder).?(1.U(parameter.xlen), 0.U(parameter.xlen))
-      }
-      when(funct3 === 3.B(3)) {
-        execWdata := (rs1Data < rs2Data).?(1.U(parameter.xlen), 0.U(parameter.xlen))
-      }
-      when(funct3 === 4.B(3)) {
-        execWdata := (rs1Data.asBits ^ rs2Data.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
-      when((funct3 === 5.B(3)) & (funct7 === 0.B(7))) {
-        execWdata := (rs1Data >> rs2Shamt).asBits.bits(parameter.xlen - 1, 0).asUInt
-      }
-      when((funct3 === 5.B(3)) & (funct7 === 0x20.B(7))) {
-        execWdata := sraRegWdata
-      }
-      when(funct3 === 6.B(3)) {
-        execWdata := (rs1Data.asBits | rs2Data.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
-      when(funct3 === 7.B(3)) {
-        execWdata := (rs1Data.asBits & rs2Data.asBits).bits(parameter.xlen - 1, 0).asUInt
-      }
+    when(isAluCmp) {
+      execWdata := aluLessThan.?(1.U(parameter.xlen), 0.U(parameter.xlen))
+    }
+    when(isShift) {
+      execWdata := shiftResult
+    }
+    when(isAluLogic) {
+      execWdata := logicResult
     }
     if parameter.enableZmmul then
-      val active = RegInit(false.B)
-      val count = Reg(UInt(6))
-      val upper = Reg(Bits(33))
-      val lower = Reg(Bits(32))
-      val saveMultiplyFields = parameter.isolateMultiplyOperands && !parameter.enableC
-      val instructionWord = Reg(Bits(if saveMultiplyFields then 14 else 32))
-      val finished = count === 32.U(6)
-      val cancel = debugHaltReq | debugResetReq
-      val start = !active & fetchResponseOk & (stateStraddle | (stateRun & !straddled32)) &
-        isMultiply & !regAccessIllegal & !cancel
-      when(start) {
-        active := true.B
-        count := 0.U(6)
-        upper := 0.B(33)
-        lower := rs2Data.asBits
-        if parameter.fastSmallMultiply then
-          val narrow = (funct3 === 0.B(3)) & ((rs1Data.asBits | rs2Data.asBits).bits(31, 9) === 0.B(23))
-          when(narrow) {
-            val product = if parameter.isolateMultiplyOperands then
-              val smallLeft = isMultiply.?(rs1Data.asBits.bits(8, 0).asUInt, 0.U(9))
-              val smallRight = isMultiply.?(rs2Data.asBits.bits(8, 0).asUInt, 0.U(9))
-              smallLeft * smallRight
-            else rs1Data.asBits.bits(8, 0).asUInt * rs2Data.asBits.bits(8, 0).asUInt
-            lower := 0.B(14) ## product.asBits
-            count := 32.U(6)
-          }
-        if saveMultiplyFields then
-          instructionWord := instrRdata.bits(23, 20) ## instrRdata.bits(18, 15) ##
-            instrRdata.bits(13, 12) ## instrRdata.bits(10, 7)
-        else instructionWord := instrRdata
-        instrReady := false.B
-      }
-      when(active) {
-        fetchRequest := false.B
-        if saveMultiplyFields then
-          // RV32E multiply encodings vary only in three register indices and two function bits.
-          instrRdata := 1.B(7) ## 0.B(1) ## instructionWord.bits(13, 10) ##
-            0.B(1) ## instructionWord.bits(9, 6) ## 0.B(1) ## instructionWord.bits(5, 4) ##
-            0.B(1) ## instructionWord.bits(3, 0) ## 0x33.B(7)
-        else instrRdata := instructionWord
-        instrReady := finished & !cancel
-        when(finished | cancel) {
-          active := false.B
-        }.otherwise {
-          val signedLeft = (funct3 === 1.B(3)) | (funct3 === 2.B(3))
-          val multiplicand = if parameter.isolateMultiplyOperands then active.?(rs1Data, 0.U(32)).asBits else rs1Data.asBits
-          val sign = if parameter.isolateMultiplyOperands then signedLeft & multiplicand.bit(31)
-            else signedLeft & rs1Data.asBits.bit(31)
-          val bits = parameter.multiplyBitsPerCycle
-          val sum = if bits == 1 then
-            val term = lower.bit(0).?((sign.asBits ## sign.asBits ## multiplicand).asUInt, 0.U(34))
-            val extended = (upper.bits(32, 32) ## upper).asUInt
-            val subtract = (count === 31.U(6)) & (funct3 === 1.B(3))
-            subtract.?(extended - term, extended + term).asBits
-          else
-            val lastSigned = (count === (32 - bits).U(6)) & (funct3 === 1.B(3)) & lower.bit(bits - 1)
-            val digit = (lastSigned.asBits ## lower.bits(bits - 1, 0)).asSInt
-            val term = (sign.asBits ## multiplicand).asSInt * digit
-            val extended = ((0 to bits).map(_ => upper.bits(32, 32)).reduce(_ ## _) ## upper).asUInt
-            (extended + term.asBits.asUInt).asBits
-          upper := sum.bits(32 + bits, bits)
-          lower := sum.bits(bits - 1, 0) ## lower.bits(31, bits)
-          count := (count + bits.U(6)).asBits.bits(5, 0).asUInt
-        }
-      }
-      when(isMultiply) {
-        execWdata := (funct3 === 0.B(3)).?(lower.asUInt, upper.bits(31, 0).asUInt)
-      }
+      connectMultiply(
+        parameter,
+        fetchResponseOk,
+        stateStraddle,
+        stateRun,
+        straddled32,
+        isMultiply,
+        regAccessIllegal,
+        debugHaltReq,
+        debugResetReq,
+        funct3,
+        rs1Data,
+        rs2Data,
+        fetchRequest,
+        instrRdata,
+        instrReady,
+        execWdata
+      )
     when(isCsr) {
       execWdata := csrReadData.asUInt
     }
-    execWriteRd := execUsesRd & !execTrap & (rdIndex =/= 0.B(5)) & !cNoWriteHint
+    execWriteRd := execUsesRd & !(!execKnown | csrIllegal | regAccessIllegal | rdTargetMisaligned | loadMisaligned) &
+      (rdIndex =/= 0.B(5)) & !cNoWriteHint
     execWaitsForMem := (isLoad | isStore) & !execTrap
 
     // Commit-cycle outcomes: a committing instruction either enters the
@@ -1020,34 +1304,14 @@ object DitDahE1Module
       if parameter.enableJtag then commitNow & !execWaitsForMem & !debugEbreak
       else commitNow & !execWaitsForMem
 
-    branchTaken := false.B
-    when(isBranch) {
-      when(funct3 === 0.B(3)) {
-        branchTaken := rs1Data === rs2Data
-      }
-      when(funct3 === 1.B(3)) {
-        branchTaken := rs1Data =/= rs2Data
-      }
-      when(funct3 === 4.B(3)) {
-        branchTaken := rs1SignedOrder < rs2SignedOrder
-      }
-      when(funct3 === 5.B(3)) {
-        branchTaken := !(rs1SignedOrder < rs2SignedOrder)
-      }
-      when(funct3 === 6.B(3)) {
-        branchTaken := rs1Data < rs2Data
-      }
-      when(funct3 === 7.B(3)) {
-        branchTaken := !(rs1Data < rs2Data)
-      }
-    }
+    val isBranchEq = isBranch & !funct3.bit(2)
+    val branchEq = (isBranchEq.?(rs1Data, 0.U(parameter.xlen))) === (isBranchEq.?(rs2Data, 0.U(parameter.xlen)))
+    val branchBase = funct3.bit(2).?(aluLessThan, branchEq)
+    branchTaken := isBranch & funct3.bit(0).?(!branchBase, branchBase)
 
     execNextPc := sequentialPc
-    when(isBranch & branchTaken) {
-      execNextPc := (pc + immB).asBits.bits(parameter.xlen - 1, 0).asUInt
-    }
-    when(isJal) {
-      execNextPc := (pc + immJ).asBits.bits(parameter.xlen - 1, 0).asUInt
+    when((isBranch & branchTaken) | isJal) {
+      execNextPc := pcTarget
     }
     when(isJalr) {
       execNextPc := jalrTarget
@@ -1055,6 +1319,7 @@ object DitDahE1Module
     when(isMret) {
       execNextPc := csrMepc
     }
+    val alignedExecNextPc = (execNextPc.asBits.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
 
     axiAw.valid := storeAwValid
     axiAw.bits.addr  := (memAddrReg.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
@@ -1117,10 +1382,6 @@ object DitDahE1Module
           when(irqTrapPending) {
             state := CoreState.IRQ.U(3)
             irqCauseReg := irqCause
-            csrMepc := pc
-            csrMcause := irqCause
-            csrMtval := 0.U(parameter.xlen)
-            csrMstatus := trapMstatus(csrMstatus)
           }
         }
       }
@@ -1128,20 +1389,12 @@ object DitDahE1Module
       when(fetchResponseError) {
         // Recoverable instruction access fault per doc/memory_fault_contract.md.
         state := CoreState.IRQ.U(3)
-        csrMcause := 1.B(parameter.xlen)
-        csrMtval := pc
-        csrMepc := pc
-        csrMstatus := trapMstatus(csrMstatus)
         trapEventReg := true.B
       }
 
       when(loadResponseError) {
         // Recoverable load access fault per doc/memory_fault_contract.md.
         state := CoreState.IRQ.U(3)
-        csrMcause := 5.B(parameter.xlen)
-        csrMtval := memAddrReg
-        csrMepc := memPcReg
-        csrMstatus := trapMstatus(csrMstatus)
         trapEventReg := true.B
       }
 
@@ -1150,30 +1403,22 @@ object DitDahE1Module
         storeAwDone := false.B
         storeWDone := false.B
         state := CoreState.IRQ.U(3)
-        csrMcause := 7.B(parameter.xlen)
-        csrMtval := memAddrReg
-        csrMepc := memPcReg
-        csrMstatus := trapMstatus(csrMstatus)
         trapEventReg := true.B
       }
 
       when(loadResponseOk) {
         instrReg := memInstrReg
         fetched  := true.B
-        pc       := memNextPcReg
+        pc       := memNextPc
         state    := CoreState.RUN.U(3)
 
-        gpr.io.we := memRdReg =/= 0.B(5)
-        gpr.io.waddr := memRdReg.asUInt
+        gpr.io.we := memRdReg =/= 0.B(4)
+        gpr.io.waddr := memRdReg5.asUInt
         gpr.io.wdata := loadWdata.asUInt
 
         when(irqTrapPending) {
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
-          csrMepc := memNextPcReg
-          csrMcause := irqCause
-          csrMtval := 0.U(parameter.xlen)
-          csrMstatus := trapMstatus(csrMstatus)
         }
       }
 
@@ -1182,16 +1427,12 @@ object DitDahE1Module
         storeWDone := false.B
         instrReg := memInstrReg
         fetched  := true.B
-        pc       := memNextPcReg
+        pc       := memNextPc
         state    := CoreState.RUN.U(3)
 
         when(irqTrapPending) {
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
-          csrMepc := memNextPcReg
-          csrMcause := irqCause
-          csrMtval := 0.U(parameter.xlen)
-          csrMstatus := trapMstatus(csrMstatus)
         }
       }
 
@@ -1200,7 +1441,7 @@ object DitDahE1Module
           instrReg := straddledInstr
           fetched  := true.B
           when(!execWaitsForMem) {
-            pc       := execNextPc
+            pc       := alignedExecNextPc
             state    := CoreState.RUN.U(3)
           }
         }
@@ -1213,29 +1454,28 @@ object DitDahE1Module
             instrReg := instrRdata
             fetched  := true.B
             when(!execWaitsForMem) {
-              pc       := execNextPc
+              pc       := alignedExecNextPc
             }
           }
         }
       }
 
       when(commitEntersMem) {
-        memPcReg        := pc
         memInstrReg     := commitInstr
         memLenReg       := commitLen
-        memNextPcReg    := sequentialPc
+        memCompressedReg.foreach(_ := commitCompressed)
         memAddrReg      := memAddr
-        memRdReg        := rdIndex
-        memFunct3Reg    := funct3.asUInt
-        memStoreDataReg := storeData
-        memStoreBeReg   := storeBe
         memOutstanding  := false.B
         storeAwDone     := false.B
         storeWDone      := false.B
         when(isLoad) {
+          memRdReg     := rdIndex.bits(3, 0)
+          memFunct3Reg := funct3.asUInt
           state := CoreState.LOAD.U(3)
         }
         when(isStore) {
+          memStoreDataReg := storeData
+          memStoreBeReg   := storeBe
           state := CoreState.STORE.U(3)
         }
       }
@@ -1247,42 +1487,13 @@ object DitDahE1Module
         gpr.io.waddr := rdIndex.asUInt
         gpr.io.wdata := execWdata
 
-        when(csrWriteEnable & !execTrap) {
-          when(csrAddr === CsrAddr.MSTATUS.B(12)) {
-            csrMstatus := writableMstatus(csrWriteData)
-          }
-          when(csrAddr === CsrAddr.MIE.B(12)) {
-            csrMie := (csrWriteData & 0x888.B(parameter.xlen)).bits(parameter.xlen - 1, 0)
-          }
-          when(csrAddr === CsrAddr.MTVEC.B(12)) {
-            csrMtvec := (csrWriteData.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
-          }
-          when(csrAddr === CsrAddr.MSCRATCH.B(12)) {
-            csrMscratch := csrWriteData
-          }
-          when(csrAddr === CsrAddr.MEPC.B(12)) {
-            csrMepc := (csrWriteData.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
-          }
-          when(csrAddr === CsrAddr.MCAUSE.B(12)) {
-            csrMcause := csrWriteData
-          }
-          when(csrAddr === CsrAddr.MTVAL.B(12)) {
-            csrMtval := csrWriteData.asUInt
-          }
-        }
-
         when(isMret & !execTrap) {
           pc := csrMepc
-          csrMstatus := mretMstatus(csrMstatus)
         }
 
         when(execTrap) {
           pc := trapVector
           state := CoreState.RUN.U(3)
-          csrMepc := pc
-          csrMcause := standardTrapCause
-          csrMtval := standardTrapValue
-          csrMstatus := trapMstatus(csrMstatus)
         }.otherwise {
           when(isWfi) {
             state := CoreState.SLEEP.U(3)
@@ -1290,13 +1501,43 @@ object DitDahE1Module
           when(postCommitIrqTrapPending) {
             state := CoreState.IRQ.U(3)
             irqCauseReg := postCommitIrqCause
-            csrMepc := isMret.?(csrMepc, execNextPc)
-            csrMcause := postCommitIrqCause
-            csrMtval := 0.U(parameter.xlen)
-            csrMstatus := trapMstatus(postCommitMstatus)
           }
         }
       }
+
+      connectCsrUpdates(
+        parameter,
+        stateSleep,
+        fetchResponseError,
+        loadResponseError,
+        storeResponseError,
+        loadResponseOk,
+        storeResponseOk,
+        commitNonMem,
+        execTrap,
+        csrWriteEnable,
+        isMret,
+        irqTrapPending,
+        postCommitIrqTrapPending,
+        csrAddr,
+        csrWriteData,
+        postCommitMstatus,
+        irqCause,
+        postCommitIrqCause,
+        standardTrapCause,
+        standardTrapValue,
+        pc,
+        memNextPc,
+        alignedExecNextPc,
+        memAddrReg,
+        csrMstatus,
+        csrMie,
+        csrMtvec,
+        csrMscratch,
+        csrMepc,
+        csrMcause,
+        csrMtval
+      )
     }
 
     if parameter.enableJtag then
@@ -1313,10 +1554,10 @@ object DitDahE1Module
         storeWDone,
         state,
         straddleLowHalfword,
-        memPcReg,
         memInstrReg,
         memLenReg,
-        memNextPcReg,
+        memCompressedReg,
+        memNextPc,
         memAddrReg,
         memRdReg,
         memFunct3Reg,
@@ -1500,7 +1741,7 @@ object DitDahE1Module
 
         when(loadResponseError) {
           traceValidReg := true.B
-          tracePcReg := memPcReg
+          tracePcReg := pc
           traceNextPcReg := trapVector
           traceInstrReg := memInstrReg.asUInt
           traceLenReg := memLenReg
@@ -1526,7 +1767,7 @@ object DitDahE1Module
 
         when(storeResponseError) {
           traceValidReg := true.B
-          tracePcReg := memPcReg
+          tracePcReg := pc
           traceNextPcReg := trapVector
           traceInstrReg := memInstrReg.asUInt
           traceLenReg := memLenReg
@@ -1552,13 +1793,13 @@ object DitDahE1Module
 
         when(loadResponseOk) {
           traceValidReg := true.B
-          tracePcReg := memPcReg
-          traceNextPcReg := memNextPcReg
+          tracePcReg := pc
+          traceNextPcReg := memNextPc
           traceInstrReg := memInstrReg.asUInt
           traceLenReg := memLenReg
-          traceRdWeReg := memRdReg =/= 0.B(5)
-          traceRdReg := memRdReg.bits(3, 0).asUInt
-          traceRdWdataReg := (memRdReg =/= 0.B(5)).?(loadWdata.asUInt, 0.U(parameter.xlen))
+          traceRdWeReg := memRdReg =/= 0.B(4)
+          traceRdReg := memRdReg.asUInt
+          traceRdWdataReg := (memRdReg =/= 0.B(4)).?(loadWdata.asUInt, 0.U(parameter.xlen))
           traceRs1AddrReg := memTraceRs1AddrReg
           traceRs1RdataReg := memTraceRs1RdataReg
           traceRs2AddrReg := memTraceRs2AddrReg
@@ -1574,8 +1815,8 @@ object DitDahE1Module
 
         when(storeResponseOk) {
           traceValidReg := true.B
-          tracePcReg := memPcReg
-          traceNextPcReg := memNextPcReg
+          tracePcReg := pc
+          traceNextPcReg := memNextPc
           traceInstrReg := memInstrReg.asUInt
           traceLenReg := memLenReg
           traceRdWeReg := false.B
@@ -1729,10 +1970,10 @@ object DitDahE1Module
           execUsesRs2 = execUsesRs2,
           rs1Index = rs1Index,
           rs2Index = rs2Index,
-          memPcReg = memPcReg,
-          memNextPcReg = memNextPcReg,
+          memPcReg = pc,
+          memNextPcReg = memNextPc,
           memInstrReg = memInstrReg,
-          memRdReg = memRdReg,
+          memRdReg = memRdReg5,
           fetchResponseError = fetchResponseError,
           loadResponseOk = loadResponseOk,
           loadResponseError = loadResponseError,
