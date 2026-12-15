@@ -130,6 +130,26 @@ trait DitDahE1Rvc:
           0x03.B(7)
         )
       }
+      if parameter.enableZcb then
+        when(cFunct3 === 4.B(3)) {
+          val zcbUimmByte = cInsn.bits(5, 5) ## cInsn.bits(6, 6)
+          val zcbUimmHalf = cInsn.bits(5, 5) ## 0.B(1)
+          when(cInsn.bits(12, 10) === 0.B(3)) {
+            cDecodedInstr := 0.B(10) ## zcbUimmByte ## cRs1Prime ## 4.B(3) ## cRdPrime ## 0x03.B(7)
+          }
+          when((cInsn.bits(12, 10) === 1.B(3)) & !cInsn.bit(6)) {
+            cDecodedInstr := 0.B(10) ## zcbUimmHalf ## cRs1Prime ## 5.B(3) ## cRdPrime ## 0x03.B(7)
+          }
+          when((cInsn.bits(12, 10) === 1.B(3)) & cInsn.bit(6)) {
+            cDecodedInstr := 0.B(10) ## zcbUimmHalf ## cRs1Prime ## 1.B(3) ## cRdPrime ## 0x03.B(7)
+          }
+          when(cInsn.bits(12, 10) === 2.B(3)) {
+            cDecodedInstr := 0.B(7) ## cRs2Prime ## cRs1Prime ## 0.B(3) ## 0.B(3) ## zcbUimmByte ## 0x23.B(7)
+          }
+          when((cInsn.bits(12, 10) === 3.B(3)) & !cInsn.bit(6)) {
+            cDecodedInstr := 0.B(7) ## cRs2Prime ## cRs1Prime ## 1.B(3) ## 0.B(3) ## zcbUimmHalf ## 0x23.B(7)
+          }
+        }
       when(cFunct3 === 6.B(3)) {
         cDecodedInstr := (
           cLwImm.bits(11, 5) ##
@@ -272,6 +292,21 @@ trait DitDahE1Rvc:
               )
             }
           }
+          if parameter.enableZcb then
+            when(cInsn.bit(12)) {
+              if parameter.enableZmmul then
+                when(cInsn.bits(6, 5) === 2.B(2)) {
+                  cDecodedInstr := 0x01.B(7) ## cRs2Prime ## cRs1Prime ## 0.B(3) ## cRs1Prime ## 0x33.B(7)
+                }
+              when(cInsn.bits(6, 5) === 3.B(2)) {
+                when(cInsn.bits(4, 2) === 0.B(3)) {
+                  cDecodedInstr := 0x0ff.B(12) ## cRs1Prime ## 7.B(3) ## cRs1Prime ## 0x13.B(7)
+                }
+                when(cInsn.bits(4, 2) === 5.B(3)) {
+                  cDecodedInstr := 0xfff.B(12) ## cRs1Prime ## 4.B(3) ## cRs1Prime ## 0x13.B(7)
+                }
+              }
+            }
         }
       }
       when(cFunct3 === 5.B(3)) {

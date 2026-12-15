@@ -24,6 +24,9 @@ object TrapCause:
   val AXI_ERROR:     Int = 7
   val INTERRUPT:     Int = 8
   val INSTRUCTION_MISALIGN: Int = 9
+  val PMP_FETCH_FAULT: Int = 10
+  val PMP_LOAD_FAULT:  Int = 11
+  val PMP_STORE_FAULT: Int = 12
 
 object CsrAddr:
   val MSTATUS:   Int = 0x300
@@ -35,6 +38,11 @@ object CsrAddr:
   val MCAUSE:    Int = 0x342
   val MTVAL:     Int = 0x343
   val MIP:       Int = 0x344
+  val PMPCFG0:   Int = 0x3a0
+  val PMPCFG1:   Int = 0x3a1
+  val PMPCFG2:   Int = 0x3a2
+  val PMPCFG3:   Int = 0x3a3
+  val PMPADDR0:  Int = 0x3b0
   val MVENDORID: Int = 0xf11
   val MARCHID:   Int = 0xf12
   val MIMPID:    Int = 0xf13
@@ -50,9 +58,12 @@ object CsrBits:
   val IRQ_EXTERNAL: Int = 11
 
 object StandardCause:
-  val INSTRUCTION_MISALIGNED: Int = 0
-  val ILLEGAL_INSTRUCTION:    Int = 2
-  val BREAKPOINT:             Int = 3
-  val LOAD_MISALIGNED:        Int = 4
-  val STORE_MISALIGNED:       Int = 6
-  val ECALL_M:                Int = 11
+  val INSTRUCTION_MISALIGNED:   Int = 0
+  val INSTRUCTION_ACCESS_FAULT: Int = 1
+  val ILLEGAL_INSTRUCTION:      Int = 2
+  val BREAKPOINT:               Int = 3
+  val LOAD_MISALIGNED:          Int = 4
+  val LOAD_ACCESS_FAULT:        Int = 5
+  val STORE_MISALIGNED:         Int = 6
+  val STORE_ACCESS_FAULT:       Int = 7
+  val ECALL_M:                  Int = 11

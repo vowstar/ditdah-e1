@@ -11,7 +11,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 import java.lang.foreign.Arena
 
 trait DitDahE1DebugHart:
-  this: DitDahE1Csr =>
+  this: DitDahE1Csr & DitDahE1Pmp =>
 
   protected def connectDebugHart(
       parameter: DitDahE1Parameter,
@@ -71,6 +71,8 @@ trait DitDahE1DebugHart:
       stateDebug: Referable[Bool],
       prefetchBusBusy: Referable[Bool],
       fetchResponseFire: Referable[Bool],
+      fetchResponseError: Referable[Bool],
+      fetchPmpFault: Referable[Bool],
       loadResponseOk: Referable[Bool],
       loadResponseError: Referable[Bool],
       storeResponseOk: Referable[Bool],
@@ -81,7 +83,8 @@ trait DitDahE1DebugHart:
       execTrap: Referable[Bool],
       execNextPc: Referable[UInt],
       trapVector: Referable[UInt],
-      irqMip: Referable[Bits]
+      irqMip: Referable[Bits],
+      pmpStateOpt: Option[PmpState]
   )(
       using Arena,
       Context,
@@ -109,7 +112,8 @@ trait DitDahE1DebugHart:
         csrMcause,
         csrMtval.asBits,
         irqMip,
-        parameter
+        parameter,
+        pmpStateOpt
       )
     gprIo.raddr3 := dm.abstractRegno.asBits.bits(4, 0).asUInt
     val debugGprData = gprIo.rdata3
@@ -218,16 +222,17 @@ trait DitDahE1DebugHart:
     }
 
     when(debugBusGranted) {
+      val debugAlignedAddr = (debugMemAddr.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
       axiAw.valid := debugAwValid
-      axiAw.bits.addr := (debugMemAddr.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
-      axiAw.bits.prot := 2.U(3)
+      axiAw.bits.addr := debugAwValid.?(debugAlignedAddr, 0.U(parameter.xlen))
+      axiAw.bits.prot := debugAwValid.?(2.U(3), 0.U(3))
       axiW.valid := debugWValid
-      axiW.bits.data := debugStoreData
-      axiW.bits.strb := debugStoreBe
+      axiW.bits.data := debugWValid.?(debugStoreData, 0.U(parameter.xlen))
+      axiW.bits.strb := debugWValid.?(debugStoreBe, 0.U(4))
       axiB.ready := debugWriteChannelsDone
       axiAr.valid := debugArValid
-      axiAr.bits.addr := (debugMemAddr.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
-      axiAr.bits.prot := 2.U(3)
+      axiAr.bits.addr := debugArValid.?(debugAlignedAddr, 0.U(parameter.xlen))
+      axiAr.bits.prot := debugArValid.?(2.U(3), 0.U(3))
       axiR.ready := debugReadAcceptsResponse
     }
 
@@ -307,6 +312,7 @@ trait DitDahE1DebugHart:
                 when(debugCsrAddr === CsrAddr.MTVAL.B(12)) {
                   csrMtval := dm.abstractData
                 }
+                connectPmpWrites(true.B, debugCsrAddr, dm.abstractData.asBits, pmpStateOpt, parameter)
               }
             }
           }.otherwise {
@@ -369,7 +375,7 @@ trait DitDahE1DebugHart:
       ).asUInt
       debugStepActive := false.B
     }
-    when(debugStepActive & (loadResponseError | storeResponseError)) {
+    when(debugStepActive & (fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError)) {
       state := CoreState.DEBUG.U(3)
       pc := trapVector
       debugDpc := trapVector
@@ -477,6 +483,7 @@ trait DitDahE1DebugHart:
       csrMepc := 0.U(parameter.xlen)
       csrMcause := 0.B(parameter.xlen)
       csrMtval := 0.U(parameter.xlen)
+      resetPmpState(pmpStateOpt)
       trapEventReg := false.B
       gprIo.clearAll := true.B
       debugDcsr := 0x40000003.U(parameter.xlen)

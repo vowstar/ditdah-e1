@@ -13,7 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-BENCHMARK_ISAS = tuple(base + ext for base in ("rv32e", "rv32ec")
+BENCHMARK_ISAS = tuple(base + ext for base in ("rv32e", "rv32ec", "rv32ec_zcb")
                        for ext in ("", "_zba", "_zmmul", "_zba_zmmul"))
 
 

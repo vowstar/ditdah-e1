@@ -141,16 +141,33 @@ test-jtag-prefetch:
 		VERILOG_DIR=$(abspath result/$@) SIM_BUILD=$(abspath result/$@/sim_build) \
 		COCOTB_RESULTS_FILE=$(abspath result/$@/results.xml)
 
-.PHONY: test-default test-compressed test-rv32e test-zifencei test-zmmul test-prefetch
-test-default: PROFILE_TESTS = test_rv32e,test_zmmul,test_fetch_window,test_fence_i
+.PHONY: test-default test-compressed test-zcb test-zcb-nozmmul test-pmp4 test-c-pmp4 test-pmp8 test-rv32e test-zifencei test-zmmul test-prefetch
+test-default: PROFILE_TESTS = test_rv32e,test_zmmul,test_fetch_window,test_fence_i,test_pmp,test_zcb
 test-compressed: PROFILE_OPTIONS = --c
-test-compressed: PROFILE_TESTS = test_compressed,test_zmmul,test_fetch_window
+test-compressed: PROFILE_TESTS = test_compressed,test_zmmul,test_fetch_window,test_zcb
+test-zcb: PROFILE_OPTIONS = --c --zcb
+test-zcb: PROFILE_TESTS = test_zcb,test_compressed,test_zmmul,test_fetch_window
+test-zcb: export TEST_ZCB = 1
+test-zcb-nozmmul: PROFILE_OPTIONS = --minimal --c --zcb
+test-zcb-nozmmul: PROFILE_TESTS = test_zcb
+test-zcb-nozmmul: export TEST_ZCB = 1
+test-zcb-nozmmul: export TEST_ZMMUL = 0
+test-pmp4: PROFILE_OPTIONS = --pmp-entries 4
+test-pmp4: PROFILE_TESTS = test_pmp,test_rv32e,test_zmmul,test_fetch_window
+test-pmp4: export TEST_PMP_ENTRIES = 4
+test-c-pmp4: PROFILE_OPTIONS = --c --pmp-entries 4
+test-c-pmp4: PROFILE_TESTS = test_pmp
+test-c-pmp4: export TEST_PMP_ENTRIES = 4
+test-c-pmp4: export TEST_COMPRESSED = 1
+test-pmp8: PROFILE_OPTIONS = --pmp-entries 8
+test-pmp8: PROFILE_TESTS = test_pmp,test_rv32e,test_zmmul,test_fetch_window
+test-pmp8: export TEST_PMP_ENTRIES = 8
 .PHONY: test-full
 test-full: PROFILE_OPTIONS = --c --zifencei --jtag
 test-full: PROFILE_TESTS = test_compressed,test_zmmul,test_fetch_window,test_fence_i
 test-full: export TEST_ZIFENCEI = 1
 test-full: export TEST_JTAG_PORTS = 1
-test-default test-compressed test-full:
+test-default test-compressed test-zcb test-zcb-nozmmul test-pmp4 test-c-pmp4 test-pmp8 test-full:
 	OUTPUT_DIR=result/$@ build-ditdah-e1 --trace $(PROFILE_OPTIONS)
 	$(MAKE) -C test/test_ditdah_e1 MODULE=$(PROFILE_TESTS) \
 		VERILOG_DIR=$(abspath result/$@) SIM_BUILD=$(abspath result/$@/sim_build) \

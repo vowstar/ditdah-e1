@@ -62,6 +62,7 @@
 
         minimalIsa = {
           enableC = false;
+          enableZcb = false;
           enableZba = false;
           enableZmmul = false;
           enableZifencei = false;
@@ -69,6 +70,7 @@
           fastSmallMultiply = false;
           isolateMultiplyOperands = false;
           prefetchWindowBits = 0;
+          pmpEntries = 0;
         };
         defaultIsa = minimalIsa // {
           enableZba = true;
@@ -80,6 +82,7 @@
         };
         isaShell = isa: ''
           ENABLE_C=${pkgs.lib.boolToString isa.enableC}
+          ENABLE_ZCB=${pkgs.lib.boolToString isa.enableZcb}
           ENABLE_ZBA=${pkgs.lib.boolToString isa.enableZba}
           ENABLE_ZMMUL=${pkgs.lib.boolToString isa.enableZmmul}
           ENABLE_ZIFENCEI=${pkgs.lib.boolToString isa.enableZifencei}
@@ -87,6 +90,7 @@
           FAST_SMALL_MULTIPLY=${pkgs.lib.boolToString isa.fastSmallMultiply}
           ISOLATE_MULTIPLY=${pkgs.lib.boolToString isa.isolateMultiplyOperands}
           PREFETCH_BITS=${toString isa.prefetchWindowBits}
+          PMP_ENTRIES=${toString isa.pmpEntries}
         '';
         ditdah_e1Config = defaultIsa // {
           resetVector = 0;
@@ -327,6 +331,21 @@
                 ;;
               --no-c)
                 ENABLE_C=false
+                ENABLE_ZCB=false
+                ;;
+              --zcb)
+                ENABLE_C=true
+                ENABLE_ZCB=true
+                ;;
+              --no-zcb)
+                ENABLE_ZCB=false
+                ;;
+              --pmp-entries)
+                shift
+                case "''${1:-}" in
+                  0|4|8) PMP_ENTRIES="$1" ;;
+                  *) echo "expected --pmp-entries 0, 4 or 8" >&2; exit 2 ;;
+                esac
                 ;;
               --prefetch-window-bits)
                 shift
@@ -385,7 +404,7 @@
                 ;;
               --help)
                 cat <<'EOF'
-Usage: build-ditdah-e1 [--minimal] [--c|--no-c] [--zifencei] [--zba|--no-zba] [--zmmul|--no-zmmul] [--multiply-bits 1|2|4] [--fast-small-multiply|--no-fast-small-multiply] [--isolate-multiply-operands|--no-isolate-multiply-operands] [--prefetch-window-bits N] [--trace|--no-trace] [--formal-layers|--no-formal-layers] [--jtag|--no-jtag] [--jtag-idcode ID]
+Usage: build-ditdah-e1 [--minimal] [--c|--no-c] [--zcb|--no-zcb] [--pmp-entries 0|4|8] [--zifencei] [--zba|--no-zba] [--zmmul|--no-zmmul] [--multiply-bits 1|2|4] [--fast-small-multiply|--no-fast-small-multiply] [--isolate-multiply-operands|--no-isolate-multiply-operands] [--prefetch-window-bits N] [--trace|--no-trace] [--formal-layers|--no-formal-layers] [--jtag|--no-jtag] [--jtag-idcode ID]
 
 Generate DitDahE1 Verilog into OUTPUT_DIR, defaulting to ./result.
 Default: Zba, Zmmul and a 64 KiB prefetch window. Use --c for Zca. --minimal disables all
@@ -467,6 +486,8 @@ EOF
             --resetVector ${toString ditdah_e1Config.resetVector} \
             --enableTrace "$ENABLE_TRACE" \
             --enableC "$ENABLE_C" \
+            --enableZcb "$ENABLE_ZCB" \
+            --pmpEntries "$PMP_ENTRIES" \
             --prefetchWindowBits "$PREFETCH_BITS" \
             --fastSmallMultiply "$FAST_SMALL_MULTIPLY" \
             --isolateMultiplyOperands "$ISOLATE_MULTIPLY" \

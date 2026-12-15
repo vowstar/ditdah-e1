@@ -41,6 +41,7 @@ case class DitDahE1FormalCoreSignals(
     stateStraddle: Referable[Bool],
     stateSleep: Referable[Bool],
     stateIrq: Referable[Bool],
+    debugHaltReq: Referable[Bool],
     pc: Referable[UInt],
     execNextPc: Referable[UInt],
     trapVector: Referable[UInt],
@@ -63,6 +64,7 @@ case class DitDahE1FormalCoreSignals(
     memInstrReg: Referable[Bits],
     memRdReg: Referable[Bits],
     fetchResponseError: Referable[Bool],
+    fetchPmpFault: Referable[Bool],
     loadResponseOk: Referable[Bool],
     loadResponseError: Referable[Bool],
     storeResponseOk: Referable[Bool],
@@ -123,7 +125,7 @@ object DitDahE1Formal:
         tracePostCommitMstatusReg := core.csrMstatus.asUInt
 
         when(
-          (core.stateSleep & core.irqTrapPending) |
+          (core.stateSleep & core.irqTrapPending & !core.debugHaltReq) |
             (core.loadResponseOk & core.irqTrapPending) |
             (core.storeResponseOk & core.irqTrapPending)
         ) {
@@ -143,6 +145,19 @@ object DitDahE1Formal:
           traceTrapReg := false.B
           traceTrapCauseReg := 0.U(4)
 
+          when(core.stateSleep & core.irqTrapPending & !core.debugHaltReq) {
+            traceValidReg := true.B
+            tracePcReg := core.pc
+            traceNextPcReg := core.trapVector
+            traceInstrReg := 0.U(xlen)
+            traceRdWeReg := false.B
+            traceRs1AddrReg := 0.U(5)
+            traceRs2AddrReg := 0.U(5)
+            traceTrapReg := true.B
+            traceTrapCauseReg := TrapCause.INTERRUPT.U(4)
+            tracePreTrapMstatusReg := core.csrMstatus.asUInt
+          }
+
           when(core.stateIrq & core.csrMcause.bit(xlen - 1)) {
             traceValidReg := true.B
             tracePcReg := core.csrMepc
@@ -156,7 +171,7 @@ object DitDahE1Formal:
             tracePreTrapMstatusReg := traceIrqPreTrapMstatusReg
           }
 
-          when(core.fetchResponseError) {
+          when(core.fetchResponseError | core.fetchPmpFault) {
             traceValidReg := true.B
             tracePcReg := core.pc
             traceNextPcReg := core.trapVector
@@ -165,7 +180,7 @@ object DitDahE1Formal:
             traceRs1AddrReg := 0.U(5)
             traceRs2AddrReg := 0.U(5)
             traceTrapReg := true.B
-            traceTrapCauseReg := TrapCause.AXI_ERROR.U(4)
+            traceTrapCauseReg := core.fetchPmpFault.?(TrapCause.PMP_FETCH_FAULT.U(4), TrapCause.AXI_ERROR.U(4))
           }
 
           when(core.loadResponseError) {

@@ -11,6 +11,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 import java.lang.foreign.Arena
 
 trait DitDahE1Csr:
+  this: DitDahE1Pmp =>
   protected def trapMstatus[R <: Referable[Bits]](current: R)(
       using Arena,
       Context,
@@ -77,7 +78,8 @@ trait DitDahE1Csr:
       mcause: Referable[Bits],
       mtval: Referable[Bits],
       mip: Referable[Bits],
-      parameter: DitDahE1Parameter
+      parameter: DitDahE1Parameter,
+      pmpStateOpt: Option[PmpState] = None
   )(
       using Arena,
       Context,
@@ -108,5 +110,8 @@ trait DitDahE1Csr:
     when(addr === CsrAddr.MARCHID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
     when(addr === CsrAddr.MIMPID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
     when(addr === CsrAddr.MHARTID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
+    if parameter.pmpEntries > 0 then
+      val (pmpData, pmpValid) = pmpCsrRead(addr, pmpStateOpt, parameter)
+      when(pmpValid) { valid := true.B; data := pmpData }
 
     (data, valid, readOnly)

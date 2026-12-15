@@ -17,7 +17,9 @@ case class DitDahE1Parameter(
   fastSmallMultiply: Boolean = false,
   isolateMultiplyOperands: Boolean = false,
   prefetchWindowBits: Int = 0,
-  enableZba: Boolean = false
+  enableZba: Boolean = false,
+  enableZcb: Boolean = false,
+  pmpEntries: Int = 0
 ) extends Parameter:
   require((resetVector & 0x3) == 0, "resetVector must be 32-bit aligned")
   require(resetVector >= 0, "resetVector must be non-negative in the initial scaffold")
@@ -30,6 +32,8 @@ case class DitDahE1Parameter(
     "prefetchWindowBits must be zero or between 3 and 30")
   require(!enableFormalLayers || (prefetchWindowBits == 0 && !enableJtag),
     "enableFormalLayers requires prefetchWindowBits == 0 and enableJtag == false")
+  require(!enableZcb || enableC, "enableZcb requires enableC")
+  require(Set(0, 4, 8).contains(pmpEntries), "pmpEntries must be 0, 4, or 8")
 
   val xlen: Int = 32
   val registerCount: Int = 16

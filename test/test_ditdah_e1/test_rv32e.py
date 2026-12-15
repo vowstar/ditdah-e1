@@ -4,10 +4,10 @@
 import os
 
 import cocotb
-from cocotb.triggers import with_timeout
+from cocotb.triggers import ClockCycles, RisingEdge, with_timeout
 
 from test_ditdah_e1 import (
-    CSR_MEPC, CSR_MISA, assert_trace, b_type,
+    CSR_MEPC, CSR_MIE, CSR_MISA, CSR_MSTATUS, CSR_MTVEC, assert_trace, b_type,
     collect_trace, csrrs, csrrw, i_type, j_type, pack_words, r_type,
     start_core,
 )
@@ -53,3 +53,39 @@ async def minimal_arithmetic_extensions_trap(dut, insn):
     await start_core(dut, pack_words([insn]))
     event, = await with_timeout(collect_trace(dut, 1), 10, "us")
     assert_trace(event, 0, insn, trap=True, cause=1, next_pc=0)
+
+
+@cocotb.test()
+async def wfi_one_cycle_sync_reset_recovers_cleanly(dut):
+    # Program reads mtvec/mstatus/mie at boot, then sets non-zero values and enters WFI.
+    words = [
+        csrrs(CSR_MTVEC, 0, 1),     # 0x00: x1 = mtvec (0 after reset)
+        csrrs(CSR_MSTATUS, 0, 2),   # 0x04: x2 = mstatus (0 after reset)
+        csrrs(CSR_MIE, 0, 3),       # 0x08: x3 = mie (0 after reset)
+        i_type(0x40, 0, 0, 4),      # 0x0c
+        csrrw(CSR_MTVEC, 4, 0),     # 0x10: mtvec = 0x40
+        i_type(8, 0, 0, 4),         # 0x14
+        csrrw(CSR_MSTATUS, 4, 0),   # 0x18: mstatus.MIE = 1 (0x1808)
+        csrrw(CSR_MIE, 4, 0),       # 0x1c: mie.MSIE = 1 (0x8)
+        0x10500073,                 # 0x20: WFI -> enters sleep
+    ]
+    await start_core(dut, pack_words(words))
+    boot_ev = await with_timeout(collect_trace(dut, len(words)), 10, "us")
+    assert boot_ev[0]["rd_wdata"] == 0
+    assert boot_ev[1]["rd_wdata"] == 0
+    assert boot_ev[2]["rd_wdata"] == 0
+    assert boot_ev[6]["mstatus"] == 0x1808
+    await ClockCycles(dut.clk, 4)
+    assert int(dut.status_sleep.value) == 1
+
+    # Assert a single-cycle synchronous reset mid-sleep; core must reset cleanly!
+    dut.reset.value = 1
+    await RisingEdge(dut.clk)
+    dut.reset.value = 0
+    await RisingEdge(dut.clk)
+    assert int(dut.status_sleep.value) == 0
+
+    reboot_ev = await with_timeout(collect_trace(dut, 3), 10, "us")
+    assert_trace(reboot_ev[0], 0x00, words[0], rd=1, rd_wdata=0)
+    assert_trace(reboot_ev[1], 0x04, words[1], rd=2, rd_wdata=0)
+    assert_trace(reboot_ev[2], 0x08, words[2], rd=3, rd_wdata=0)
