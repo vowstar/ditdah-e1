@@ -16,15 +16,27 @@ object DitDahE1JtagDtm
   def architecture(parameter: DitDahE1Parameter) =
     val io = summon[Interface[JtagDtmIO]]
 
+    val tckEff: Ref[Clock] =
+      if parameter.enableDft then
+        val clkMux = DitDahE1ClockMux.instantiate(parameter)
+        clkMux.io.clk0 := io.tck
+        clkMux.io.clk1 := io.scanClock.get
+        clkMux.io.sel  := io.testMode.get
+        val muxed = Wire(new DebugClockReset.ClockSignal)
+        muxed.value := clkMux.io.clkOut
+        muxed.value
+      else io.tck
+
     val reset = Wire(new DebugClockReset.Signal)
-    reset.value := (io.reset.asBool | !io.trstN).asReset
-    val tapReset = DebugClockReset.release(io.tck, reset.value)
-    given ClockScope = ClockScope.posedge(io.tck)
+    val trstActive = io.testMode.map(tm => !io.trstN & !tm).getOrElse(!io.trstN)
+    reset.value := (io.reset.asBool | trstActive).asReset
+    val tapReset = DebugClockReset.release(tckEff, reset.value, io.testMode)
+    given ClockScope = ClockScope.posedge(tckEff)
     given ResetScope = ResetScope.asyncActiveHigh(tapReset)
     val state = RegInit(0.U(4))
     val irShift = RegInit(1.B(5))
     val drShift = RegInit(0.B(41))
-    val activeInstruction = ClockScope.negedge(io.tck) {
+    val activeInstruction = ClockScope.negedge(tckEff) {
       val ir = RegInit(1.U(5))
       when(state === 0.U(4)) { ir := 1.U(5) }
       when(state === 15.U(4)) { ir := irShift.asUInt }
@@ -41,7 +53,11 @@ object DitDahE1JtagDtm
     val responseData = RegInit(0.U(32))
     val address = RegInit(0.U(7))
     val dtmcs = 0.B(17) ## 1.B(3) ## stickyStatus.asBits ## 7.B(6) ## 1.B(4)
-    val bridgeReset = DebugClockReset.release(io.tck, io.reset)
+    val idcodeBits = Wire(Bits(41))
+    idcodeBits := io.idcode
+      .map(id => 0.B(9) ## id.asBits.bits(31, 1) ## 1.B(1))
+      .getOrElse(parameter.jtagIdcode.B(41))
+    val bridgeReset = DebugClockReset.release(tckEff, io.reset, io.testMode)
     val launch = Wire(Bool())
     val acknowledged = Wire(Bool())
     val available = Wire(Bool())
@@ -80,7 +96,7 @@ object DitDahE1JtagDtm
     }
     when(state === 3.U(4)) {
       drShift := 0.B(41)
-      when(activeInstruction === 1.U(5)) { drShift := parameter.jtagIdcode.B(41) }
+      when(activeInstruction === 1.U(5)) { drShift := idcodeBits }
       when(activeInstruction === 16.U(5)) { drShift := 0.B(9) ## dtmcs }
       when(activeInstruction === 17.U(5)) {
         drShift := address.asBits ## completing.?(io.responseData, responseData).asBits ## captureStatus.asBits
@@ -113,7 +129,7 @@ object DitDahE1JtagDtm
       responseData := 0.U(32)
       address := 0.U(7)
     }
-    val tdo = ClockScope.negedge(io.tck) {
+    val tdo = ClockScope.negedge(tckEff) {
       val value = RegInit(false.B)
       value := (state === 11.U(4)).?(irShift.bit(0), (state === 4.U(4)) & drShift.bit(0))
       value
@@ -198,7 +214,7 @@ object DitDahE1JtagDtm
       )
       DitDahE1Formal.assertActive(
         !(!prevTapReset & (prevState === 3.U(4)) & (prevIr === 1.U(5))) |
-          (drShift === parameter.jtagIdcode.B(41)),
+          (drShift === idcodeBits),
         "dtm_capture_idcode"
       )
       DitDahE1Formal.assertActive(

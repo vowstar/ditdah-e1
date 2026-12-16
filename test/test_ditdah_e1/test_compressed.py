@@ -26,8 +26,8 @@ async def compressed_and_straddled_arithmetic(dut):
 async def prefetched_word_and_reused_halfword(dut):
     await start_core_without_axi_slave(dut)
     trace = cocotb.start_soon(collect_trace(dut, 3))
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     insns = [c_li(i, i) for i in (1, 2, 3)]
     await send_axi_read_response(dut, (insns[1] << 16) | insns[0])
     await send_axi_read_response(dut, insns[2])
@@ -39,11 +39,11 @@ async def prefetched_word_and_reused_halfword(dut):
 async def redirected_fetch_with_back_to_back_responses(dut):
     await start_core_without_axi_slave(dut)
     events = cocotb.start_soon(collect_trace(dut, 2))
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     jump = j_type(16, 0)
     await send_axi_read_response(dut, jump)
-    await accept_axi_read_request(dut, 16, 6)
+    await accept_axi_read_request(dut, 16, 7)
     await send_axi_read_response(dut, c_li(1, 1))
     target = c_li(2, 7)
     await send_axi_read_response(dut, target)

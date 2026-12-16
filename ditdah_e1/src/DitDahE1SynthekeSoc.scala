@@ -348,32 +348,41 @@ object DitDahE1AxiLiteRouter
 
 object StatusProtocol extends Protocol:
   type ClockRef = DomainRef[ClockDomain.type]
+  final case class Shape(extended: Boolean = false) derives Writer
   final case class Facts(clock: ClockRef) derives Writer
 
-  type Down = Endpoint[Unit, Facts]
-  type Up   = Endpoint[Unit, Facts]
-  type Edge = Unit
+  type Down = Endpoint[Shape, Facts]
+  type Up   = Endpoint[Shape, Facts]
+  type Edge = Shape
 
   def negotiate(down: Down, up: Up, check: Protocol.Check): Edge =
+    check(down.params == up.params, s"status shape mismatch: ${down.params} vs ${up.params}")
     for d <- down.facts; u <- up.facts do
       check(
         for _ <- d.clock.properties; _ <- u.clock.properties yield d.clock == u.clock,
         s"status clock domain mismatch: ${d.clock} vs ${u.clock}"
       )
-    ()
+    down.params
 
   override def mapDomains(down: Down, up: Up, edge: Edge)(f: DomainMap): (Down, Up, Edge) =
     (down.map(identity, x => Facts(f(x.clock))), up.map(identity, x => Facts(f(x.clock))), edge)
 
   def portType(edge: Edge): ProtocolInterface.Bundle =
-    ProtocolInterface.Bundle(
-      Vector(
-        ProtocolInterface.Field("trap", ProtocolInterface.Bool),
-        ProtocolInterface.Field("busy", ProtocolInterface.Bool),
-        ProtocolInterface.Field("sleep", ProtocolInterface.Bool),
-        ProtocolInterface.Field("irqPending", ProtocolInterface.Bool)
-      )
+    val base = Vector(
+      ProtocolInterface.Field("trap", ProtocolInterface.Bool),
+      ProtocolInterface.Field("busy", ProtocolInterface.Bool),
+      ProtocolInterface.Field("sleep", ProtocolInterface.Bool),
+      ProtocolInterface.Field("irqPending", ProtocolInterface.Bool)
     )
+    val ext =
+      if edge.extended then
+        Vector(
+          ProtocolInterface.Field("halted", ProtocolInterface.Bool),
+          ProtocolInterface.Field("lockup", ProtocolInterface.Bool),
+          ProtocolInterface.Field("debugWake", ProtocolInterface.Bool)
+        )
+      else Vector.empty
+    ProtocolInterface.Bundle(base ++ ext)
 
 final case class DitDahE1SynthekeSocConfig(
   moduleName: String = "DitDahE1SynthekeSoc",
@@ -400,7 +409,8 @@ final case class DitDahE1SynthekeSocPorts(
   mtip: InwardBoundary[InterruptProtocol.type],
   meip: InwardBoundary[InterruptProtocol.type],
   status: OutwardBoundary[StatusProtocol.type],
-  jtag: Vector[InwardBoundary[JtagProtocol.type]]
+  jtag: Vector[InwardBoundary[JtagProtocol.type]],
+  systemReset: Vector[OutwardBoundary[ResetProtocol.type]] = Vector.empty
 )
 
 final case class DitDahE1SynthekeRoutedSocPorts(
@@ -482,7 +492,9 @@ object DitDahE1SynthekeSoc:
         val meip = inward(InterruptProtocol).fixed(
           Endpoint(1, InterruptProtocol.SinkFacts(sysClk, sysRst, Set(IrqTrigger.LevelHigh)))
         )
-        val status = outward(StatusProtocol).fixed(Endpoint((), StatusProtocol.Facts(sysClk)))
+        val status = outward(StatusProtocol).fixed(
+          Endpoint(StatusProtocol.Shape(cfg.cpu.hasExtendedStatus), StatusProtocol.Facts(sysClk))
+        )
         parameters { _ => Right(cfg.cpu) }
         (clock = clock, reset = reset, axi = axi, msip = msip, mtip = mtip, meip = meip, status = status)
       }
@@ -523,7 +535,9 @@ object DitDahE1SynthekeSoc:
       val meipBoundary = cpu.meip.boundary(
         Endpoint(1, InterruptProtocol.SourceFacts(sysClk, sysRst, trigger = cfg.meipTrigger))
       )(using name = "meip")
-      val statusBoundary = cpu.status.boundary(Endpoint((), StatusProtocol.Facts(sysClk)))(using name = "status")
+      val statusBoundary = cpu.status.boundary(
+        Endpoint(StatusProtocol.Shape(cfg.cpu.hasExtendedStatus), StatusProtocol.Facts(sysClk))
+      )(using name = "status")
 
       DitDahE1SynthekeRoutedSocPorts(
         clock = clockBoundary,
@@ -570,7 +584,7 @@ object DitDahE1SynthekeSoc:
         )
         val status = outward(StatusProtocol).derive(clock) { c =>
           c.facts.toRight("DitDahE1 status requires bound clock domain")
-            .map(cf => Endpoint((), StatusProtocol.Facts(cf)))
+            .map(cf => Endpoint(StatusProtocol.Shape(cfg.cpu.hasExtendedStatus), StatusProtocol.Facts(cf)))
         }
         val jtag = jtagClkOpt.map { jClk =>
           inward(JtagProtocol).fixed(
@@ -579,6 +593,9 @@ object DitDahE1SynthekeSoc:
               JtagProtocol.TargetFacts(jClk, cfg.cpu.jtagIdcode, maxTckHz = Some(cfg.clockHz / 4L))
             )
           )
+        }
+        val systemReset = Option.when(cfg.cpu.enableJtag) {
+          outward(ResetProtocol).fixed(Endpoint(rstShape, sysRst))
         }
         if cfg.publishTraceProbe then
           probe("traceValid", traceValidContract.from(DitDahE1Module)((_, dv) => Some(dv.trace_valid)))
@@ -601,7 +618,8 @@ object DitDahE1SynthekeSoc:
           mtip = mtip,
           meip = meip,
           status = status,
-          jtag = jtag
+          jtag = jtag,
+          systemReset = systemReset
         )
       }
 
@@ -619,7 +637,9 @@ object DitDahE1SynthekeSoc:
       val meipBoundary = cpu.meip.boundary(
         Endpoint(1, InterruptProtocol.SourceFacts(sysClk, sysRst, trigger = cfg.meipTrigger))
       )(using name = "meip")
-      val statusBoundary = cpu.status.boundary(Endpoint((), StatusProtocol.Facts(sysClk)))(using name = "status")
+      val statusBoundary = cpu.status.boundary(
+        Endpoint(StatusProtocol.Shape(cfg.cpu.hasExtendedStatus), StatusProtocol.Facts(sysClk))
+      )(using name = "status")
       val jtagBoundaries = (cpu.jtag, jtagClkOpt) match
         case (Some(jPort), Some(jClk)) =>
           Vector(
@@ -628,6 +648,10 @@ object DitDahE1SynthekeSoc:
             )(using name = "jtag")
           )
         case _ => Vector.empty
+      val systemResetBoundaries = cpu.systemReset match
+        case Some(srPort) =>
+          Vector(srPort.boundary(Endpoint(rstShape, sysRst))(using name = "systemReset"))
+        case None => Vector.empty
 
       DitDahE1SynthekeSocPorts(
         clock = clockBoundary,
@@ -637,7 +661,8 @@ object DitDahE1SynthekeSoc:
         mtip = mtipBoundary,
         meip = meipBoundary,
         status = statusBoundary,
-        jtag = jtagBoundaries
+        jtag = jtagBoundaries,
+        systemReset = systemResetBoundaries
       )
     }
 

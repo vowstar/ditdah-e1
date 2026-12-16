@@ -87,8 +87,15 @@ trait DitDahE1DebugHart:
       execTrap: Referable[Bool],
       execNextPc: Referable[UInt],
       trapVector: Referable[UInt],
+      trapTargetVector: Referable[UInt],
+      effectiveResetVector: Referable[UInt],
       irqMip: Referable[Bits],
-      pmpStateOpt: Option[PmpState]
+      pmpStateOpt: Option[PmpState],
+      mimpidOpt: Option[Referable[UInt]],
+      inTrapHandlerEntryOpt: Option[Reg[Bool]],
+      lockupRegOpt: Option[Reg[Bool]],
+      nmiLatchedOpt: Option[Reg[Bool]],
+      nmiIrqActiveOpt: Option[Reg[Bool]]
   )(
       using Arena,
       Context,
@@ -117,7 +124,8 @@ trait DitDahE1DebugHart:
         csrMtval.asBits,
         irqMip,
         parameter,
-        pmpStateOpt
+        pmpStateOpt,
+        mimpidOpt
       )
     gprIo.raddr3 := dm.abstractRegno.asBits.bits(4, 0).asUInt
     val debugGprData = gprIo.rdata3
@@ -229,14 +237,14 @@ trait DitDahE1DebugHart:
       val debugAlignedAddr = (debugMemAddr.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
       axiAw.valid := debugAwValid
       axiAw.bits.addr := debugAwValid.?(debugAlignedAddr, 0.U(parameter.xlen))
-      axiAw.bits.prot := debugAwValid.?(2.U(3), 0.U(3))
+      axiAw.bits.prot := debugAwValid.?(3.U(3), 0.U(3))
       axiW.valid := debugWValid
       axiW.bits.data := debugWValid.?(debugStoreData, 0.U(parameter.xlen))
       axiW.bits.strb := debugWValid.?(debugStoreBe, 0.U(4))
       axiB.ready := debugWriteChannelsDone
       axiAr.valid := debugArValid
       axiAr.bits.addr := debugArValid.?(debugAlignedAddr, 0.U(parameter.xlen))
-      axiAr.bits.prot := debugArValid.?(2.U(3), 0.U(3))
+      axiAr.bits.prot := debugArValid.?(3.U(3), 0.U(3))
       axiR.ready := debugReadAcceptsResponse
     }
 
@@ -432,8 +440,9 @@ trait DitDahE1DebugHart:
     }
     when(dm.haltReq & !debugResetReq & stateIrq) {
       state := CoreState.DEBUG.U(3)
-      pc := trapVector
-      debugDpc := trapVector
+      pc := trapTargetVector
+      debugDpc := trapTargetVector
+      nmiIrqActiveOpt.foreach(_ := false.B)
       debugDcsr := (
         debugDcsr.asBits.bits(31, 9) ##
         DebugCause.HALT_REQUEST.B(3) ##
@@ -469,6 +478,8 @@ trait DitDahE1DebugHart:
       fetchOutstanding := false.B
       debugStepActive := debugDcsr.asBits.bit(2)
       debugResumeAck := true.B
+      inTrapHandlerEntryOpt.foreach(_ := false.B)
+      lockupRegOpt.foreach(_ := false.B)
     }
 
     when(dm.resetReq & !debugResetNow) {
@@ -478,7 +489,7 @@ trait DitDahE1DebugHart:
     when(debugResetNow) {
       debugResetPending := false.B
       state := CoreState.RESET.U(3)
-      pc := parameter.resetVector.U(parameter.xlen)
+      pc := effectiveResetVector
       instrReg := 0.B(parameter.xlen)
       fetched := false.B
       fetchOutstanding := false.B
@@ -504,9 +515,13 @@ trait DitDahE1DebugHart:
       csrMtval := 0.U(parameter.xlen)
       resetPmpState(pmpStateOpt)
       trapEventReg := false.B
+      inTrapHandlerEntryOpt.foreach(_ := false.B)
+      lockupRegOpt.foreach(_ := false.B)
+      nmiLatchedOpt.foreach(_ := false.B)
+      nmiIrqActiveOpt.foreach(_ := false.B)
       gprIo.clearAll := true.B
       debugDcsr := 0x40000003.U(parameter.xlen)
-      debugDpc := parameter.resetVector.U(parameter.xlen)
+      debugDpc := effectiveResetVector
       debugStepActive := false.B
       debugMemBusy := false.B
       debugMemOutstanding := false.B
@@ -520,7 +535,7 @@ trait DitDahE1DebugHart:
       debugResetAck := true.B
       when(dm.haltOnResetReq | dm.haltReq) {
         state := CoreState.DEBUG.U(3)
-        debugDpc := parameter.resetVector.U(parameter.xlen)
+        debugDpc := effectiveResetVector
         debugDcsr := (
           debugDcsr.asBits.bits(31, 9) ##
           dm.haltOnResetReq.?(DebugCause.RESET_HALT.B(3), DebugCause.HALT_REQUEST.B(3)) ##

@@ -16,11 +16,11 @@ from test_ditdah_e1 import (
 async def wrong_path_error_does_not_trap(dut):
     await start_core_without_axi_slave(dut)
     traces = cocotb.start_soon(collect_trace(dut, 2))
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     jump = j_type(64, 0)
     await send_axi_read_response(dut, jump)
-    await accept_axi_read_request(dut, 64, 6)
+    await accept_axi_read_request(dut, 64, 7)
     await send_axi_read_response(dut, 0, resp=AXI_SLVERR)
     await ClockCycles(dut.clk, 3)
     await Timer(1, unit="ns")
@@ -36,8 +36,8 @@ async def wrong_path_error_does_not_trap(dut):
 async def fault_on_requested_prefetch(dut):
     await start_core_without_axi_slave(dut)
     traces = cocotb.start_soon(collect_trace(dut, 2))
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     await send_axi_read_response(dut, i_type(3, 0, 0, 1))
     await send_axi_read_response(dut, 0, resp=AXI_SLVERR)
     first, fault = await with_timeout(traces, 10, "us")
@@ -50,8 +50,8 @@ async def fault_on_requested_prefetch(dut):
 async def stalled_ar_stays_valid_on_stale_prefetch_response(dut):
     await start_core_without_axi_slave(dut)
     traces = cocotb.start_soon(collect_trace(dut, 2))
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     jump = j_type(64, 0)
     await send_axi_read_response(dut, jump)
     dut.axi_ar_ready.value = 0
@@ -62,7 +62,7 @@ async def stalled_ar_stays_valid_on_stale_prefetch_response(dut):
         await RisingEdge(dut.clk)
     assert int(dut.axi_ar_valid.value) == 1
     assert int(dut.axi_ar_bits_addr.value) == 64
-    assert int(dut.axi_ar_bits_prot.value) == 6
+    assert int(dut.axi_ar_bits_prot.value) == 7
     dut.axi_r_bits_data.value = NOP
     dut.axi_r_bits_resp.value = AXI_OKAY
     dut.axi_r_valid.value = 1
@@ -75,7 +75,7 @@ async def stalled_ar_stays_valid_on_stale_prefetch_response(dut):
     for _ in range(3):
         assert int(dut.axi_ar_valid.value) == 1
         assert int(dut.axi_ar_bits_addr.value) == 64
-        assert int(dut.axi_ar_bits_prot.value) == 6
+        assert int(dut.axi_ar_bits_prot.value) == 7
         await RisingEdge(dut.clk)
         await Timer(1, unit="ns")
     dut.axi_ar_ready.value = 1

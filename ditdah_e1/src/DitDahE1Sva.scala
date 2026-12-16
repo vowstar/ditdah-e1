@@ -609,6 +609,14 @@ object DitDahE1Sva:
         "axi_aw_idle_payload_zero"
       )
       DitDahE1Formal.assertActive(
+        !ar.valid | ((ar.bits.prot === 3.U(3)) | (ar.bits.prot === 7.U(3))),
+        "axi_ar_prot_privileged"
+      )
+      DitDahE1Formal.assertActive(
+        !aw.valid | (aw.bits.prot === 3.U(3)),
+        "axi_aw_prot_privileged"
+      )
+      DitDahE1Formal.assertActive(
         w.valid | ((w.bits.data === 0.U(xlen)) & (w.bits.strb === 0.U(4))),
         "axi_w_idle_payload_zero"
       )

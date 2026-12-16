@@ -1061,11 +1061,11 @@ async def run_benchmark_until_trap(dut, name, benchmark_id, max_cycles):
 def rtl_trace_schema(raw_trace, axi_events, expected_trace):
     data_reads = [
         event for event in axi_events
-        if event["kind"] == "read_data" and event["prot"] == 2
+        if event["kind"] == "read_data" and event["prot"] == 3
     ]
     write_addrs = [
         event for event in axi_events
-        if event["kind"] == "write_addr" and event["prot"] == 2
+        if event["kind"] == "write_addr" and event["prot"] == 3
     ]
     write_data = [
         event for event in axi_events
@@ -1361,7 +1361,7 @@ async def rv32ec_compressed_load_store_forms_use_axi_ram(dut):
     assert memory.read_dword(68, byteorder="little") == 7
     data_write_addrs = [
         event["addr"] for event in axi_events
-        if event["kind"] == "write_addr" and event["prot"] == 2
+        if event["kind"] == "write_addr" and event["prot"] == 3
     ]
     assert data_write_addrs == [80, 68]
 
@@ -2352,9 +2352,9 @@ async def rv32e_load_store_uses_shared_axi_lite_ram(dut):
     writes = [event for event in axi_events if event["kind"] == "write_addr"]
     write_data = [event for event in axi_events if event["kind"] == "write_data"]
     assert writes == [
-        {"kind": "write_addr", "addr": 0x110, "prot": 2},
-        {"kind": "write_addr", "addr": 0x110, "prot": 2},
-        {"kind": "write_addr", "addr": 0x110, "prot": 2},
+        {"kind": "write_addr", "addr": 0x110, "prot": 3},
+        {"kind": "write_addr", "addr": 0x110, "prot": 3},
+        {"kind": "write_addr", "addr": 0x110, "prot": 3},
     ]
     assert write_data == [
         {"kind": "write_data", "data": 0x23000000, "strb": 0x8},
@@ -2416,7 +2416,7 @@ async def axi_fetch_non_okay_response_takes_recoverable_access_fault(dut):
     await start_core_without_axi_slave(dut)
     trace_task = cocotb.start_soon(collect_trace(dut, 1, max_cycles=80))
 
-    await drive_axi_read(dut, 0, 0, expected_prot=6, resp=AXI_SLVERR)
+    await drive_axi_read(dut, 0, 0, expected_prot=7, resp=AXI_SLVERR)
     traces = await with_timeout(trace_task, 10, "us")
 
     # Recoverable instruction access fault, mcause=1, mtval=PC, insn=0.
@@ -2447,9 +2447,9 @@ async def axi_load_non_okay_response_takes_recoverable_access_fault(dut):
     await start_core_without_axi_slave(dut)
     trace_task = cocotb.start_soon(collect_trace(dut, len(program), max_cycles=160))
 
-    await drive_axi_read(dut, 0, program[0], expected_prot=6)
-    await drive_axi_read(dut, 4, program[1], expected_prot=6)
-    await drive_axi_read(dut, 0x100, 0xDEAD_BEEF, expected_prot=2, resp=AXI_SLVERR)
+    await drive_axi_read(dut, 0, program[0], expected_prot=7)
+    await drive_axi_read(dut, 4, program[1], expected_prot=7)
+    await drive_axi_read(dut, 0x100, 0xDEAD_BEEF, expected_prot=3, resp=AXI_SLVERR)
     traces = await with_timeout(trace_task, 20, "us")
 
     assert_trace(traces[0], 0, program[0], rd=1, rd_wdata=0x100)
@@ -2482,10 +2482,10 @@ async def axi_store_non_okay_response_takes_recoverable_access_fault(dut):
     await start_core_without_axi_slave(dut)
     trace_task = cocotb.start_soon(collect_trace(dut, len(program), max_cycles=220))
 
-    await drive_axi_read(dut, 0, program[0], expected_prot=6)
-    await drive_axi_read(dut, 4, program[1], expected_prot=6)
-    await drive_axi_read(dut, 8, program[2], expected_prot=6)
-    await accept_axi_write_address(dut, expected_addr=0x100, expected_prot=2)
+    await drive_axi_read(dut, 0, program[0], expected_prot=7)
+    await drive_axi_read(dut, 4, program[1], expected_prot=7)
+    await drive_axi_read(dut, 8, program[2], expected_prot=7)
+    await accept_axi_write_address(dut, expected_addr=0x100, expected_prot=3)
     await accept_axi_write_data(dut, expected_data=0x55, expected_strb=0xF)
     await send_axi_write_response(dut, resp=AXI_SLVERR)
     traces = await with_timeout(trace_task, 30, "us")

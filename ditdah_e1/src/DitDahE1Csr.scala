@@ -79,7 +79,8 @@ trait DitDahE1Csr:
       mtval: Referable[Bits],
       mip: Referable[Bits],
       parameter: DitDahE1Parameter,
-      pmpStateOpt: Option[PmpState] = None
+      pmpStateOpt: Option[PmpState] = None,
+      mimpidOpt: Option[Referable[UInt]] = None
   )(
       using Arena,
       Context,
@@ -108,7 +109,11 @@ trait DitDahE1Csr:
     when(addr === CsrAddr.MIP.B(12)) { valid := true.B; readOnly := true.B; data := mip }
     when(addr === CsrAddr.MVENDORID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
     when(addr === CsrAddr.MARCHID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
-    when(addr === CsrAddr.MIMPID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
+    when(addr === CsrAddr.MIMPID.B(12)) {
+      valid := true.B
+      readOnly := true.B
+      data := mimpidOpt.map(_.asBits).getOrElse(0.B(parameter.xlen))
+    }
     when(addr === CsrAddr.MHARTID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
     if parameter.pmpEntries > 0 then
       val (pmpData, pmpValid) = pmpCsrRead(addr, pmpStateOpt, parameter)

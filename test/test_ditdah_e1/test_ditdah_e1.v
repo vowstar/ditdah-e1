@@ -95,6 +95,10 @@ module test_ditdah_e1;
         .jtag_trstN(1'b0),
         .jtag_tdo(),
         .jtag_tdoEnable(),
+        .systemReset_reset(),
+        .status_halted(),
+        .status_lockup(),
+        .status_debugWake(),
 `endif
         .clock_clock    (clk),
         .reset_reset    (reset),

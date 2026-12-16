@@ -33,6 +33,10 @@ module test_jtag;
     wire status_busy;
     wire status_sleep;
     wire status_irqPending;
+    wire status_halted;
+    wire status_lockup;
+    wire status_debugWake;
+    wire systemReset_reset;
 
     reg  jtag_tck;
     reg  jtag_tms;
@@ -90,6 +94,10 @@ module test_jtag;
         .status_busy         (status_busy),
         .status_sleep        (status_sleep),
         .status_irqPending   (status_irqPending),
+        .status_halted       (status_halted),
+        .status_lockup       (status_lockup),
+        .status_debugWake    (status_debugWake),
+        .systemReset_reset   (systemReset_reset),
         .jtag_tck            (jtag_tck),
         .jtag_tms            (jtag_tms),
         .jtag_tdi            (jtag_tdi),

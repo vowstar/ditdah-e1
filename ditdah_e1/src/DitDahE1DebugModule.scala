@@ -17,7 +17,7 @@ object DitDahE1DebugModule
     val io = summon[Interface[DebugModuleIO]]
 
     given ClockScope = ClockScope.posedge(io.clock)
-    val systemReset = DebugClockReset.release(io.clock, io.reset)
+    val systemReset = DebugClockReset.release(io.clock, io.reset, io.testMode)
     given ResetScope = ResetScope.asyncActiveHigh(systemReset)
 
     val requestToggleMeta = RegInit(false.B)
@@ -133,6 +133,12 @@ object DitDahE1DebugModule
     when(io.hartResetAck) {
       haveReset := true.B
       resumeAck := false.B
+      when(abstractBusy) {
+        abstractBusy := false.B
+        when(commandError === AbstractCommandError.NONE.U(3)) {
+          commandError := AbstractCommandError.HALT_OR_RESUME.U(3)
+        }
+      }
     }
 
     when(io.abstractDone & abstractBusy) {
@@ -326,10 +332,14 @@ object DitDahE1DebugModule
     io.responseData := responseData
     io.responseOp := responseOp
 
+    val extResetHalt = io.extResetHaltReq.getOrElse(false.B)
     io.haltReq := dmactive & haltRequest
     io.resumeReq := dmactive & resumeReqReg
     io.resetReq := dmactive & (ndmreset | hartreset)
-    io.haltOnResetReq := dmactive & resetHaltRequest
+    io.haltOnResetReq := (dmactive & resetHaltRequest) | extResetHalt
+    io.ndmreset := dmactive & ndmreset
+    io.active := dmactive
+    io.debugWake := dmactive | haltRequest | ndmreset | hartreset | abstractBusy | (requestToggleSync =/= requestToggleSeen)
 
     io.abstractValid := abstractValidReg
     io.abstractCmdType := abstractCmdTypeReg
@@ -410,7 +420,8 @@ object DitDahE1DebugModule
 
       DitDahE1Formal.assertActive(
         !prevSysReset | (
-          !dmactive & !io.haltReq & !io.resumeReq & !io.resetReq & !io.haltOnResetReq &
+          !dmactive & !io.haltReq & !io.resumeReq & !io.resetReq & !io.ndmreset &
+            (!io.haltOnResetReq | extResetHalt) &
             !io.abstractValid & !abstractBusy & (commandError === 0.U(3)) &
             (io.responseOp === DmiOp.SUCCESS.U(2))
         ),
@@ -436,13 +447,14 @@ object DitDahE1DebugModule
 
       DitDahE1Formal.assertActive(
         dmactive | (
-          !io.haltReq & !io.resumeReq & !io.resetReq & !io.haltOnResetReq &
+          !io.haltReq & !io.resumeReq & !io.resetReq & !io.ndmreset &
+            (!io.haltOnResetReq | extResetHalt) &
             !io.abstractValid & !abstractBusy & (commandError === 0.U(3))
         ),
         "dm_inactive_outputs_quiescent"
       )
       DitDahE1Formal.assertActive(
-        !(io.haltReq | io.resumeReq | io.resetReq | io.haltOnResetReq) | dmactive,
+        !(io.haltReq | io.resumeReq | io.resetReq | io.ndmreset | (io.haltOnResetReq & !extResetHalt)) | dmactive,
         "dm_ctrl_reqs_require_dmactive"
       )
       DitDahE1Formal.assertActive(!(io.haltReq & io.resumeReq), "dm_halt_resume_mutex")

@@ -19,7 +19,12 @@ case class DitDahE1Parameter(
   prefetchWindowBits: Int = 0,
   enableZba: Boolean = false,
   enableZcb: Boolean = false,
-  pmpEntries: Int = 0
+  pmpEntries: Int = 0,
+  enableDft: Boolean = false,
+  enableWarmReset: Boolean = false,
+  enableBootStraps: Boolean = false,
+  enableNmi: Boolean = false,
+  enableAonClock: Boolean = false
 ) extends Parameter:
   require((resetVector & 0x3) == 0, "resetVector must be 32-bit aligned")
   require(resetVector >= 0, "resetVector must be non-negative in the initial scaffold")
@@ -37,5 +42,7 @@ case class DitDahE1Parameter(
   val registerCount: Int = 16
   val registerIndexBits: Int = 4
   val pcAlignmentBits: Int = if enableC then 1 else 2
+  val hasExtendedStatus: Boolean =
+    enableJtag || enableWarmReset || enableBootStraps || enableNmi || enableAonClock
 
 given upickle.default.ReadWriter[DitDahE1Parameter] = upickle.default.macroRW

@@ -56,15 +56,15 @@ object DitDahE1Module
     val rawArAddr = Wire(UInt(parameter.xlen))
     val rawArProt = Wire(UInt(3))
     rawArAddr := stateLoad.?(rawAwAddr, instrAddr)
-    rawArProt := stateLoad.?(2.U(3), 6.U(3))
+    rawArProt := stateLoad.?(3.U(3), 7.U(3))
     when(prefetchOffer) {
       rawArAddr := prefetchAddress
-      rawArProt := 6.U(3)
+      rawArProt := 7.U(3)
     }
     val axiArValidWire = prefetchOffer | loadArValid | fetchArValid
     axiAw.valid     := storeAwValid
     axiAw.bits.addr := storeAwValid.?(rawAwAddr, 0.U(parameter.xlen))
-    axiAw.bits.prot := storeAwValid.?(2.U(3), 0.U(3))
+    axiAw.bits.prot := storeAwValid.?(3.U(3), 0.U(3))
     axiW.valid      := storeWValid
     axiW.bits.data  := storeWValid.?(memStoreDataReg.asUInt, 0.U(parameter.xlen))
     axiW.bits.strb  := storeWValid.?(memStoreBeReg, 0.U(4))
@@ -89,6 +89,8 @@ object DitDahE1Module
       parameter: DitDahE1Parameter,
       stateSleep: Referable[Bool],
       debugHaltReq: Referable[Bool],
+      debugResetReq: Referable[Bool],
+      nmiTrapPending: Referable[Bool],
       fetchResponseError: Referable[Bool],
       fetchPmpFault: Referable[Bool],
       fetchFaultTval: Referable[UInt],
@@ -132,12 +134,16 @@ object DitDahE1Module
       ClockScope,
       ResetScope
   ): Unit =
+    val takeSleepNmi   = stateSleep & nmiTrapPending & !debugHaltReq & !debugResetReq
+    val takeMemNmi     = (loadResponseOk | storeResponseOk) & nmiTrapPending & !debugHaltReq & !debugResetReq
+    val takeCommitNmi  = commitNonMem & !execTrap & nmiTrapPending & !debugResetReq
+    val takeAnyNmi     = takeSleepNmi | takeMemNmi | takeCommitNmi
     val takeSleepIrq   = stateSleep & irqTrapPending & !debugHaltReq
-    val takeMemIrq     = (loadResponseOk | storeResponseOk) & irqTrapPending
+    val takeMemIrq     = (loadResponseOk | storeResponseOk) & irqTrapPending & !debugHaltReq & !debugResetReq
     val takeCommitTrap = commitNonMem & execTrap
     val takeCommitIrq  = commitNonMem & !execTrap & postCommitIrqTrapPending
     val takeAnyTrapIrq =
-      takeSleepIrq | fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError |
+      takeAnyNmi | takeSleepIrq | fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError |
       takeMemIrq | takeCommitTrap | takeCommitIrq
     val commitCsrWrite = commitNonMem & !execTrap & csrWriteEnable
     val commitMret     = commitNonMem & !execTrap & isMret
@@ -154,7 +160,7 @@ object DitDahE1Module
       when(wrMstatus) { csrMstatus := writableMstatus(csrWriteData) }
       when(commitMret) { csrMstatus := mretMstatus(csrMstatus) }
       when(takeAnyTrapIrq) {
-        csrMstatus := takeCommitIrq.?(trapMstatus(postCommitMstatus), trapMstatus(csrMstatus))
+        csrMstatus := (takeCommitNmi | takeCommitIrq).?(trapMstatus(postCommitMstatus), trapMstatus(csrMstatus))
       }
     }
     when(wrMie) {
@@ -170,9 +176,9 @@ object DitDahE1Module
       val nextMepc = Wire(UInt(parameter.xlen))
       nextMepc := pc
       when(wrMepc) { nextMepc := csrWriteData.asUInt }
-      when(takeMemIrq) { nextMepc := memNextPc }
-      when(takeCommitIrq) { nextMepc := isMret.?(csrMepc, alignedExecNextPc) }
-      when(takeSleepIrq | fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError) {
+      when(takeMemNmi | takeMemIrq) { nextMepc := memNextPc }
+      when(takeCommitNmi | takeCommitIrq) { nextMepc := isMret.?(csrMepc, alignedExecNextPc) }
+      when(takeSleepNmi | takeSleepIrq | fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError) {
         nextMepc := pc
       }
       csrMepc := (nextMepc.asBits.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
@@ -185,11 +191,12 @@ object DitDahE1Module
       when(loadResponseError) { csrMcause := 5.B(parameter.xlen) }
       when(storeResponseError) { csrMcause := 7.B(parameter.xlen) }
       when(takeCommitIrq) { csrMcause := postCommitIrqCause }
+      when(takeAnyNmi) { csrMcause := BigInt("80000000", 16).B(parameter.xlen) }
     }
     when(takeAnyTrapIrq | wrMtval) {
       csrMtval := standardTrapValue
       when(wrMtval) { csrMtval := csrWriteData.asUInt }
-      when(takeSleepIrq | takeMemIrq | takeCommitIrq) { csrMtval := 0.U(parameter.xlen) }
+      when(takeAnyNmi | takeSleepIrq | takeMemIrq | takeCommitIrq) { csrMtval := 0.U(parameter.xlen) }
       when(fetchResponseError) { csrMtval := pc }
       when(fetchPmpFault) { csrMtval := fetchFaultTval }
       when(loadResponseError | storeResponseError) { csrMtval := memAddrReg }
@@ -437,7 +444,9 @@ object DitDahE1Module
       pmpCsrWrite: Referable[Bool],
       suppressPrefetchOffer: Referable[Bool],
       suppressHeldChain: Referable[Bool],
-      pmpStateOpt: Option[PmpState]
+      pmpStateOpt: Option[PmpState],
+      effectiveResetVector: Referable[UInt],
+      nmiTrapPending: Referable[Bool]
   )(
       using Arena,
       Context,
@@ -450,7 +459,10 @@ object DitDahE1Module
       ResetScope
   ): Unit =
     val bits = parameter.prefetchWindowBits
-    val base = (parameter.resetVector >>> bits).B(32 - bits)
+    val base = if parameter.enableBootStraps then
+      effectiveResetVector.asBits.bits(31, bits)
+    else
+      (parameter.resetVector >>> bits).B(32 - bits)
     val specFirst = RegInit(false.B)
     val offer = RegInit(false.B)
     val pending = RegInit(false.B)
@@ -479,7 +491,7 @@ object DitDahE1Module
           tag := current
           half := instrRdata.bits(31, 16)
         }
-        when((stateStore & modifies) | (stateSleep & irqTrapPending & !debugHaltReq) | stateIrq | stateDebug | debugResetReq | debugHaltReq | (commitNow & isFence) | pmpCsrWrite) { saved := false.B }
+        when((stateStore & modifies) | (stateSleep & (irqTrapPending | nmiTrapPending) & !debugHaltReq) | stateIrq | stateDebug | debugResetReq | debugHaltReq | (commitNow & isFence) | pmpCsrWrite) { saved := false.B }
       }
     val hit = !reused & !fetchPmpDeny & inWindow & (offset === current) & !stale & fetchRequest & !fetchOutstanding
     val lastWord = current === ((BigInt(1) << (bits - 2)) - 1).B(bits - 2)
@@ -497,7 +509,7 @@ object DitDahE1Module
     val served = hit & (held | receive)
     val fault = held.?(error, axiRResp =/= 0.U(2))
     val storeHits = (memAddrReg.asBits.bits(31, bits) === base) & (memAddrReg.asBits.bits(bits - 1, 2) === offset)
-    val invalidate = (stateStore & storeHits) | (stateSleep & irqTrapPending & !debugHaltReq) | stateIrq | stateDebug | debugResetReq | debugHaltReq |
+    val invalidate = (stateStore & storeHits) | (stateSleep & (irqTrapPending | nmiTrapPending) & !debugHaltReq) | stateIrq | stateDebug | debugResetReq | debugHaltReq |
       (commitNow & isFence) | pmpCsrWrite
     prefetchOffer := offer | chain
     prefetchBusy := offer
@@ -566,7 +578,14 @@ object DitDahE1Module
     val axiR  = io.axi.r
 
     given ClockScope = ClockScope.posedge(io.clock.clock)
-    given ResetScope = ResetScope.syncActiveHigh(io.reset.reset)
+    val aonClk: Ref[Clock] = io.aonClock.map(_.clock).getOrElse(io.clock.clock)
+    val coreResetSig: Ref[Reset] =
+      if parameter.enableWarmReset then
+        val combined = Wire(new DebugClockReset.Signal)
+        combined.value := (io.reset.reset.asBool | io.warmReset.get.reset.asBool).asReset
+        combined.value
+      else io.reset.reset
+    given ResetScope = ResetScope.syncActiveHigh(coreResetSig)
 
     val debugDtm = Option.when(parameter.enableJtag)(DitDahE1JtagDtm.instantiate(parameter))
     val debugModule = Option.when(parameter.enableJtag)(DitDahE1DebugModule.instantiate(parameter))
@@ -582,7 +601,7 @@ object DitDahE1Module
       jtag.tdo := dtm.io.tdo
       jtag.tdoEnable := dtm.io.tdoEnable
 
-      dm.io.clock := io.clock.clock
+      dm.io.clock := aonClk
       dm.io.reset := io.reset.reset
       dm.io.requestToggle := dtm.io.requestToggle
       dm.io.requestAddr := dtm.io.requestAddr
@@ -592,7 +611,23 @@ object DitDahE1Module
       dtm.io.responseAddr := dm.io.responseAddr
       dtm.io.responseData := dm.io.responseData
       dtm.io.responseOp := dm.io.responseOp
+
+      io.dft.foreach { dft =>
+        dtm.io.scanClock.foreach(_ := aonClk)
+        dtm.io.testMode.foreach(_ := dft.testMode)
+        dm.io.testMode.foreach(_ := dft.testMode)
+      }
+      io.boot.foreach { boot =>
+        dtm.io.idcode.foreach(_ := boot.jtagIdcode.get)
+        dm.io.extResetHaltReq.foreach(_ := boot.resethaltreq)
+      }
+      io.systemReset.foreach(_.reset := dm.io.ndmreset.asReset)
     }
+
+    val effectiveResetVector = Wire(UInt(parameter.xlen))
+    effectiveResetVector := io.boot.map { b =>
+      (b.resetVector.asBits.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
+    }.getOrElse(parameter.resetVector.U(parameter.xlen))
 
     val pc       = RegInit(parameter.resetVector.U(parameter.xlen))
     val instrReg = RegInit(0.B(parameter.xlen))
@@ -620,10 +655,16 @@ object DitDahE1Module
     val csrMcause        = RegInit(0.B(parameter.xlen))
     val csrMtval         = RegInit(0.U(parameter.xlen))
     val trapEventReg       = RegInit(false.B)
+    val inTrapHandlerEntry = Option.when(parameter.hasExtendedStatus)(RegInit(false.B))
+    val lockupReg          = Option.when(parameter.hasExtendedStatus)(RegInit(false.B))
+    val nmiPrev            = Option.when(parameter.enableNmi && !parameter.enableAonClock)(RegInit(false.B))
+    val nmiLatched         = Option.when(parameter.enableNmi && !parameter.enableAonClock)(RegInit(false.B))
+    val nmiTakenToggle     = Option.when(parameter.enableNmi && parameter.enableAonClock)(RegInit(false.B))
+    val nmiIrqActive       = Option.when(parameter.enableNmi)(RegInit(false.B))
     val pmpStateOpt      = createPmpState(parameter)
     val gpr = DitDahE1Gpr.instantiate(parameter)
     gpr.io.clock := io.clock.clock
-    gpr.io.reset := io.reset.reset
+    gpr.io.reset := coreResetSig
     gpr.io.raddr1 := 0.U(5)
     gpr.io.raddr2 := 0.U(5)
     gpr.io.raddr3 := 0.U(5)
@@ -900,7 +941,42 @@ object DitDahE1Module
         !debugMemBusy.get
       else true.B
     val debugResetNow = if parameter.enableJtag then debugResetReq & debugBusIdle else false.B
-    val coreWake = irqIndividuallyPending | debugHaltReq | debugResetReq
+    val nmiRise = Wire(Bool())
+    val nmiPending = Wire(Bool())
+    nmiRise := false.B
+    nmiPending := false.B
+    if parameter.enableNmi && parameter.enableAonClock then
+      ClockScope.posedge(aonClk) {
+        val nmiPrevAon = RegInit(false.B)
+        val nmiLatchedAon = RegInit(false.B)
+        val nmiTakenSeenAon = RegInit(false.B)
+        val riseAon = io.nmi.get.nmi & !nmiPrevAon
+        val takenPendingAon = nmiTakenToggle.get =/= nmiTakenSeenAon
+        nmiRise := riseAon
+        nmiPending := (nmiLatchedAon & !takenPendingAon) | riseAon
+        nmiPrevAon := io.nmi.get.nmi
+        when(riseAon) { nmiLatchedAon := true.B }
+        when(takenPendingAon) {
+          nmiTakenSeenAon := nmiTakenToggle.get
+          nmiLatchedAon := riseAon
+        }
+        when(debugResetNow) {
+          nmiLatchedAon := false.B
+          nmiTakenSeenAon := nmiTakenToggle.get
+        }
+      }
+    else if parameter.enableNmi then
+      nmiRise := io.nmi.get.nmi & !nmiPrev.get
+      nmiPending := nmiLatched.get | nmiRise
+    val nmiTrapPending =
+      if parameter.enableNmi then
+        if parameter.enableJtag then nmiPending & !debugStepActive.get else nmiPending
+      else false.B
+    val effectiveNmiVector = Wire(UInt(parameter.xlen))
+    effectiveNmiVector := io.nmi.map { n =>
+      (n.nmiVector.asBits.bits(parameter.xlen - 1, parameter.pcAlignmentBits) ## 0.B(parameter.pcAlignmentBits)).asUInt
+    }.getOrElse(0.U(parameter.xlen))
+    val coreWake = irqIndividuallyPending | debugHaltReq | debugResetReq | nmiPending
     val coreSleeping = stateSleep & !coreWake & !prefetchDraining
     if parameter.prefetchWindowBits > 0 then
       connectPrefetchUnit(
@@ -947,7 +1023,9 @@ object DitDahE1Module
         pmpCsrWrite,
         suppressPrefetchOffer,
         suppressHeldChain,
-        pmpStateOpt
+        pmpStateOpt,
+        effectiveResetVector,
+        nmiTrapPending
       )
 
     loadArValid := !prefetchBusy & stateLoad & !memOutstanding
@@ -1069,11 +1147,14 @@ object DitDahE1Module
       irqCause := BigInt("8000000b", 16).B(parameter.xlen)
     }
     trapVector := (csrMtvec.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
+    val trapTargetVector = Wire(UInt(parameter.xlen))
+    trapTargetVector := nmiIrqActive.map(_.?(effectiveNmiVector, trapVector)).getOrElse(trapVector)
 
     val csrAddrActive = Wire(Bits(12))
     csrAddrActive := isCsr.?(csrAddr, 0.B(12))
+    val mimpidOpt = io.boot.map(_.mimpid)
     val (csrReadData, csrValid, csrReadOnly) =
-      csrReadSignals(csrAddrActive, csrMstatus, csrMie, csrMtvec.asBits, csrMscratch, csrMepc.asBits, csrMcause, csrMtval.asBits, irqMip, parameter, pmpStateOpt)
+      csrReadSignals(csrAddrActive, csrMstatus, csrMie, csrMtvec.asBits, csrMscratch, csrMepc.asBits, csrMcause, csrMtval.asBits, irqMip, parameter, pmpStateOpt, mimpidOpt)
 
     csrWriteData := csrReadData
     when((funct3 === 1.B(3)) | (funct3 === 5.B(3))) {
@@ -1431,8 +1512,8 @@ object DitDahE1Module
       if parameter.enableJtag then commitNow & !execWaitsForMem & !debugEbreak
       else commitNow & !execWaitsForMem
     pmpCsrWrite := commitNonMem & !execTrap & csrWriteEnable & isPmpCsrAddr(csrAddr, parameter)
-    suppressPrefetchOffer := (commitNonMem & (execTrap | postCommitIrqTrapPending | isWfi | isFence)) | pmpCsrWrite
-    suppressHeldChain := (isCsr & isPmpCsrAddr(csrAddr, parameter)) | isFence | isWfi | execTrap | postCommitIrqTrapPending
+    suppressPrefetchOffer := (commitNonMem & (execTrap | postCommitIrqTrapPending | nmiTrapPending | isWfi | isFence)) | pmpCsrWrite
+    suppressHeldChain := (isCsr & isPmpCsrAddr(csrAddr, parameter)) | isFence | isWfi | execTrap | postCommitIrqTrapPending | nmiTrapPending
 
     val isBranchEq = isBranch & !funct3.bit(2)
     val branchEq = (isBranchEq.?(rs1Data, 0.U(parameter.xlen))) === (isBranchEq.?(rs2Data, 0.U(parameter.xlen)))
@@ -1476,16 +1557,66 @@ object DitDahE1Module
     io.status.busy       := stateRun | stateStraddle | stateLoad | stateStore | stateIrq | (stateSleep & prefetchBusy)
     io.status.sleep      := stateSleep & !prefetchBusy
     io.status.irqPending := irqIndividuallyPending
+    io.status.halted.foreach(_ := stateDebug)
+    io.status.lockup.foreach(_ := lockupReg.get)
+    io.status.debugWake.foreach(_ := debugModule.map(_.io.debugWake).getOrElse(false.B) | nmiPending | prefetchDraining)
+
+    val takeSleepNmi = stateSleep & nmiTrapPending & !debugHaltReq & !debugResetReq
+    val takeMemNmi = (loadResponseOk | storeResponseOk) & nmiTrapPending & !debugHaltReq & !debugResetReq
+    val takeCommitNmi = commitNonMem & !execTrap & nmiTrapPending & !debugResetReq
+    val takeAnyNmi = takeSleepNmi | takeMemNmi | takeCommitNmi
 
     when(stateReset) {
-      state := CoreState.RUN.U(3)
+      if parameter.enableBootStraps then
+        pc := effectiveResetVector
+      if parameter.enableJtag then
+        if parameter.enableBootStraps then
+          debugDpc.get := effectiveResetVector
+        if parameter.enableWarmReset then
+          when(debugModule.get.io.active & !debugResetActive.get & !debugResetReq) {
+            debugResetAck.get := true.B
+          }
+        when(debugHaltOnResetReq | debugHaltReq) {
+          state := CoreState.DEBUG.U(3)
+          debugDpc.get := effectiveResetVector
+          debugDcsr.get := (
+            debugDcsr.get.asBits.bits(31, 9) ##
+            debugHaltOnResetReq.?(DebugCause.RESET_HALT.B(3), DebugCause.HALT_REQUEST.B(3)) ##
+            debugDcsr.get.asBits.bits(5, 0)
+          ).asUInt
+        }.otherwise {
+          state := CoreState.RUN.U(3)
+        }
+      else
+        state := CoreState.RUN.U(3)
       fetchOutstanding := false.B
       memOutstanding := false.B
       storeAwDone := false.B
       storeWDone := false.B
+      inTrapHandlerEntry.foreach(_ := false.B)
+      lockupReg.foreach(_ := false.B)
+      nmiIrqActive.foreach(_ := false.B)
     }.otherwise {
+      if parameter.enableNmi && !parameter.enableAonClock then
+        nmiPrev.get := io.nmi.get.nmi
+        when(nmiRise) { nmiLatched.get := true.B }
+        when(takeAnyNmi) { nmiLatched.get := false.B }
+      if parameter.enableNmi && parameter.enableAonClock then
+        when(takeAnyNmi) { nmiTakenToggle.get := !nmiTakenToggle.get }
       when(!coreSleeping) {
       trapEventReg := false.B
+      if parameter.hasExtendedStatus then
+        val syncTrapNow =
+          fetchResponseError | fetchPmpFault | loadResponseError | storeResponseError | (commitNonMem & execTrap)
+        val retireOkNow = (commitNonMem & !execTrap) | loadResponseOk | storeResponseOk
+        when(syncTrapNow) {
+          when(inTrapHandlerEntry.get) { lockupReg.get := true.B }
+          inTrapHandlerEntry.get := true.B
+        }
+        when(retireOkNow) {
+          inTrapHandlerEntry.get := false.B
+          lockupReg.get := false.B
+        }
 
       when(fetchArFire | prefetchClaim) {
         fetchOutstanding := true.B
@@ -1508,21 +1639,29 @@ object DitDahE1Module
 
       when(stateIrq) {
         state := CoreState.RUN.U(3)
-        pc := trapVector
+        pc := trapTargetVector
         trapEventReg := true.B
+        nmiIrqActive.foreach(_ := false.B)
       }
 
       when(stateSleep & !debugHaltReq) {
         when(debugResetReq) {
           state := CoreState.RUN.U(3)
         }.otherwise {
-          when(irqIndividuallyPending) {
+          when(nmiTrapPending) {
             state := CoreState.RUN.U(3)
-            when(irqTrapPending) {
-              // Fast WFI interrupt wake: jump directly to trapVector with zero IRQ bubble cycle.
-              pc := trapVector
-              trapEventReg := true.B
-              irqCauseReg := irqCause
+            pc := effectiveNmiVector
+            trapEventReg := true.B
+            irqCauseReg := BigInt("80000000", 16).B(parameter.xlen)
+          }.otherwise {
+            when(irqIndividuallyPending) {
+              state := CoreState.RUN.U(3)
+              when(irqTrapPending) {
+                // Fast WFI interrupt wake: jump directly to trapVector with zero IRQ bubble cycle.
+                pc := trapVector
+                trapEventReg := true.B
+                irqCauseReg := irqCause
+              }
             }
           }
         }
@@ -1561,10 +1700,16 @@ object DitDahE1Module
         gpr.io.waddr := memRdReg5.asUInt
         gpr.io.wdata := loadWdata.asUInt
 
-        when(irqTrapPending & !debugResetReq) {
+        when(irqTrapPending & !debugHaltReq & !debugResetReq) {
           pc := trapVector
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
+        }
+        when(nmiTrapPending & !debugHaltReq & !debugResetReq) {
+          pc := effectiveNmiVector
+          state := CoreState.IRQ.U(3)
+          irqCauseReg := BigInt("80000000", 16).B(parameter.xlen)
+          nmiIrqActive.foreach(_ := true.B)
         }
       }
 
@@ -1576,10 +1721,16 @@ object DitDahE1Module
         pc       := memNextPc
         state    := CoreState.RUN.U(3)
 
-        when(irqTrapPending & !debugResetReq) {
+        when(irqTrapPending & !debugHaltReq & !debugResetReq) {
           pc := trapVector
           state := CoreState.IRQ.U(3)
           irqCauseReg := irqCause
+        }
+        when(nmiTrapPending & !debugHaltReq & !debugResetReq) {
+          pc := effectiveNmiVector
+          state := CoreState.IRQ.U(3)
+          irqCauseReg := BigInt("80000000", 16).B(parameter.xlen)
+          nmiIrqActive.foreach(_ := true.B)
         }
       }
 
@@ -1654,6 +1805,12 @@ object DitDahE1Module
             state := CoreState.IRQ.U(3)
             irqCauseReg := postCommitIrqCause
           }
+          when(nmiTrapPending & !debugResetReq) {
+            pc := effectiveNmiVector
+            state := CoreState.IRQ.U(3)
+            irqCauseReg := BigInt("80000000", 16).B(parameter.xlen)
+            nmiIrqActive.foreach(_ := true.B)
+          }
         }
       }
 
@@ -1661,6 +1818,8 @@ object DitDahE1Module
         parameter,
         stateSleep,
         debugHaltReq,
+        debugResetReq,
+        nmiTrapPending,
         fetchResponseError,
         fetchPmpFault,
         fetchFaultTval,
@@ -1773,8 +1932,15 @@ object DitDahE1Module
         execTrap,
         alignedExecNextPc,
         trapVector,
+        trapTargetVector,
+        effectiveResetVector,
         irqMip,
-        pmpStateOpt
+        pmpStateOpt,
+        mimpidOpt,
+        inTrapHandlerEntry,
+        lockupReg,
+        nmiLatched,
+        nmiIrqActive
       )
 
     // Architectural trace shadow. Mirrors the core retire/trap timing as a
@@ -1861,10 +2027,10 @@ object DitDahE1Module
         traceTrapReg := false.B
         traceTrapCauseReg := 0.U(4)
 
-        when(stateSleep & irqTrapPending & !debugHaltReq) {
+        when(stateSleep & (irqTrapPending | nmiTrapPending) & !debugHaltReq) {
           traceValidReg := true.B
           tracePcReg := pc
-          traceNextPcReg := trapVector
+          traceNextPcReg := nmiTrapPending.?(effectiveNmiVector, trapVector)
           traceInstrReg := 0.U(parameter.xlen)
           traceLenReg := 0.U(3)
           traceRdWeReg := false.B
@@ -1882,7 +2048,7 @@ object DitDahE1Module
         when(stateIrq & csrMcause.bit(parameter.xlen - 1)) {
           traceValidReg := true.B
           tracePcReg := csrMepc
-          traceNextPcReg := trapVector
+          traceNextPcReg := trapTargetVector
           traceInstrReg := 0.U(parameter.xlen)
           traceLenReg := 0.U(3)
           traceRdWeReg := false.B

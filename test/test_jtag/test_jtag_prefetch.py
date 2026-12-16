@@ -37,8 +37,8 @@ async def debug_read_waits_for_speculative_fetch(dut):
     dut.jtag_tms.value = 1
     dut.jtag_tdi.value = 0
     await start_core_without_axi_slave(dut)
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     await send_axi_read_response(dut, 0x10500073)
     await ClockCycles(dut.clk, 2)
     assert int(dut.status_sleep.value)
@@ -55,7 +55,7 @@ async def debug_read_waits_for_speculative_fetch(dut):
     assert not int(dut.axi_ar_valid.value)
 
     await send_axi_read_response(dut, 0, resp=2)
-    await accept_axi_read_request(dut, 0x100, 2)
+    await accept_axi_read_request(dut, 0x100, 3)
     await send_axi_read_response(dut, 0x12345678)
     await jtag.wait_abstract(dtm)
     assert await dtm.read(jtag.DM_DATA0) == 0x12345678
@@ -82,12 +82,12 @@ async def sleep_halt_beats_simultaneous_irq(dut):
         (0x14, 0x10500073),
     ]
     for addr, insn in prog:
-        await accept_axi_read_request(dut, addr, 6)
+        await accept_axi_read_request(dut, addr, 7)
         await send_axi_read_response(dut, insn)
     # Drain the already-offered speculative prefetch for 0x18 before sleep quiesces.
     await ClockCycles(dut.clk, 2)
     assert int(dut.status_sleep.value) == 0
-    await accept_axi_read_request(dut, 0x18, 6)
+    await accept_axi_read_request(dut, 0x18, 7)
     await send_axi_read_response(dut, 0x00000013)
     await ClockCycles(dut.clk, 2)
     assert int(dut.status_sleep.value) == 1
@@ -133,7 +133,7 @@ async def debug_step_halts_on_fetch_error(dut):
     await start_core_without_axi_slave(dut)
 
     # Accept initial fetch at 0x0 and return NOP so core advances cleanly, then halt.
-    await accept_axi_read_request(dut, 0, 6)
+    await accept_axi_read_request(dut, 0, 7)
     await send_axi_read_response(dut, 0x00000013)
 
     dtm = jtag.JtagDtm(dut)
@@ -160,7 +160,7 @@ async def debug_step_halts_on_fetch_error(dut):
     await dtm.write(jtag.DM_CONTROL, jtag.DM_ACTIVE | jtag.DM_RESUME_REQ)
 
     # Return SLVERR on the stepped fetch at 0x80.
-    await accept_axi_read_request(dut, 0x80, 6)
+    await accept_axi_read_request(dut, 0x80, 7)
     await send_axi_read_response(dut, 0, resp=2)
 
     await jtag.wait_status(dtm, jtag.STATUS_ALL_HALTED)
@@ -180,8 +180,8 @@ async def stalled_ar_halt_with_zero_cycle_r_does_not_skip_insn(dut):
     await start_core_without_axi_slave(dut)
 
     # Jump from 0x0 to 0x40 (outside 6-bit prefetch window) so 0x40 is a fresh stalled AR.
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     await send_axi_read_response(dut, j_type(0x40, 0))
     await send_axi_read_response(dut, 0x00000013)
     dut.axi_ar_ready.value = 0
@@ -238,8 +238,8 @@ async def stalled_ar_stays_valid_during_hartreset(dut):
     dut.jtag_tdi.value = 0
     await start_core_without_axi_slave(dut)
 
-    await accept_axi_read_request(dut, 0, 6)
-    await accept_axi_read_request(dut, 4, 6)
+    await accept_axi_read_request(dut, 0, 7)
+    await accept_axi_read_request(dut, 4, 7)
     await send_axi_read_response(dut, j_type(0x40, 0))
     await send_axi_read_response(dut, 0x00000013)
     dut.axi_ar_ready.value = 0
@@ -261,7 +261,7 @@ async def stalled_ar_stays_valid_during_hartreset(dut):
         await Timer(1, unit="ns")
         assert int(dut.axi_ar_valid.value) == 1
         assert int(dut.axi_ar_bits_addr.value) == 0x40
-        assert int(dut.axi_ar_bits_prot.value) == 6
+        assert int(dut.axi_ar_bits_prot.value) == 7
         if int(dut.u_ditdah_e1.debugModule.resetReq.value) == 1:
             break
         await RisingEdge(dut.clk)
@@ -269,7 +269,7 @@ async def stalled_ar_stays_valid_during_hartreset(dut):
     for _ in range(3):
         assert int(dut.axi_ar_valid.value) == 1
         assert int(dut.axi_ar_bits_addr.value) == 0x40
-        assert int(dut.axi_ar_bits_prot.value) == 6
+        assert int(dut.axi_ar_bits_prot.value) == 7
         await RisingEdge(dut.clk)
         await Timer(1, unit="ns")
 

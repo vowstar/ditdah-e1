@@ -92,6 +92,10 @@ class JtagDtmIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
   val tdo   = Aligned(Bool())
   val tdoEnable = Aligned(Bool())
 
+  val scanClock = Option.when(parameter.enableDft)(Flipped(Clock()))
+  val testMode  = Option.when(parameter.enableDft)(Flipped(Bool()))
+  val idcode    = Option.when(parameter.enableBootStraps)(Flipped(UInt(32)))
+
   val requestToggle = Aligned(Bool())
   val requestAddr   = Aligned(UInt(7))
   val requestData   = Aligned(UInt(32))
@@ -105,6 +109,9 @@ class JtagDtmIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
 class DebugModuleIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
   val clock = Flipped(Clock())
   val reset = Flipped(Reset())
+
+  val testMode        = Option.when(parameter.enableDft)(Flipped(Bool()))
+  val extResetHaltReq = Option.when(parameter.enableBootStraps)(Flipped(Bool()))
 
   val requestToggle = Flipped(Bool())
   val requestAddr   = Flipped(UInt(7))
@@ -120,6 +127,9 @@ class DebugModuleIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
   val resumeReq = Aligned(Bool())
   val resetReq  = Aligned(Bool())
   val haltOnResetReq = Aligned(Bool())
+  val ndmreset  = Aligned(Bool())
+  val active    = Aligned(Bool())
+  val debugWake = Aligned(Bool())
 
   val hartHalted    = Flipped(Bool())
   val hartRunning   = Flipped(Bool())
@@ -138,10 +148,36 @@ class DebugModuleIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
   val abstractError = Flipped(UInt(3))
   val abstractRdata = Flipped(UInt(32))
 
+class DitDahE1ClockMuxLayers(parameter: DitDahE1Parameter) extends LayerInterface(parameter):
+  def layers = Seq.empty
+
+class DitDahE1ClockMuxProbe(parameter: DitDahE1Parameter)
+    extends DVBundle[DitDahE1Parameter, DitDahE1ClockMuxLayers](parameter)
+
+class DitDahE1ClockMuxIO(parameter: DitDahE1Parameter) extends HWBundle(parameter):
+  val clk0   = Flipped(Clock())
+  val clk1   = Flipped(Clock())
+  val sel    = Flipped(Bool())
+  val clkOut = Aligned(Clock())
+
+@generator
+object DitDahE1ClockMux
+    extends Generator[DitDahE1Parameter, DitDahE1ClockMuxLayers, DitDahE1ClockMuxIO, DitDahE1ClockMuxProbe]:
+  override def moduleName(parameter: DitDahE1Parameter): String = "DitDahE1ClockMux"
+  def architecture(parameter: DitDahE1Parameter) =
+    val io = summon[Interface[DitDahE1ClockMuxIO]]
+    io.clkOut := io.sel.?(io.clk1.asBool, io.clk0.asBool).asClock
+
 private[e1] object DebugClockReset:
   class Signal extends Bundle:
     val value = Aligned(Reset())
-  def release(clock: Ref[Clock], reset: Ref[Reset])(using Arena, Context, Block, InstanceContext) =
+  class ClockSignal extends Bundle:
+    val value = Aligned(Clock())
+  def release(
+      clock: Ref[Clock],
+      reset: Ref[Reset],
+      testMode: Option[Referable[Bool]] = None
+  )(using Arena, Context, Block, InstanceContext) =
     given ClockScope = ClockScope.posedge(clock)
     given ResetScope = ResetScope.asyncActiveHigh(reset)
     val meta = RegInit(true.B)
@@ -149,5 +185,5 @@ private[e1] object DebugClockReset:
     meta := false.B
     held := meta
     val released = Wire(new Signal)
-    released.value := held.asReset
+    released.value := testMode.map(tm => tm.?(reset.asBool, held).asReset).getOrElse(held.asReset)
     released.value

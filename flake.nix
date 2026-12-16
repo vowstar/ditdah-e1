@@ -98,6 +98,11 @@
           enableFormalLayers = false;
           enableJtag = false;
           jtagIdcode = 1;
+          enableDft = false;
+          enableWarmReset = false;
+          enableBootStraps = false;
+          enableNmi = false;
+          enableAonClock = false;
         };
 
         # yosys-slang frontend, statically linked against vendored slang/fmt.
@@ -318,6 +323,11 @@
           ENABLE_JTAG="''${DITDAH_E1_ENABLE_JTAG:-${if ditdah_e1Config.enableJtag then "true" else "false"}}"
           JTAG_IDCODE="${toString ditdah_e1Config.jtagIdcode}"
           ENABLE_FORMAL_LAYERS="''${DITDAH_E1_ENABLE_FORMAL_LAYERS:-${if ditdah_e1Config.enableFormalLayers then "true" else "false"}}"
+          ENABLE_DFT="''${DITDAH_E1_ENABLE_DFT:-${if ditdah_e1Config.enableDft then "true" else "false"}}"
+          ENABLE_WARM_RESET="''${DITDAH_E1_ENABLE_WARM_RESET:-${if ditdah_e1Config.enableWarmReset then "true" else "false"}}"
+          ENABLE_BOOT_STRAPS="''${DITDAH_E1_ENABLE_BOOT_STRAPS:-${if ditdah_e1Config.enableBootStraps then "true" else "false"}}"
+          ENABLE_NMI="''${DITDAH_E1_ENABLE_NMI:-${if ditdah_e1Config.enableNmi then "true" else "false"}}"
+          ENABLE_AON_CLOCK="''${DITDAH_E1_ENABLE_AON_CLOCK:-${if ditdah_e1Config.enableAonClock then "true" else "false"}}"
 
           while [ "$#" -gt 0 ]; do
             case "$1" in
@@ -402,9 +412,39 @@
               --no-jtag)
                 ENABLE_JTAG=false
                 ;;
+              --dft)
+                ENABLE_DFT=true
+                ;;
+              --no-dft)
+                ENABLE_DFT=false
+                ;;
+              --warm-reset)
+                ENABLE_WARM_RESET=true
+                ;;
+              --no-warm-reset)
+                ENABLE_WARM_RESET=false
+                ;;
+              --boot-straps)
+                ENABLE_BOOT_STRAPS=true
+                ;;
+              --no-boot-straps)
+                ENABLE_BOOT_STRAPS=false
+                ;;
+              --nmi)
+                ENABLE_NMI=true
+                ;;
+              --no-nmi)
+                ENABLE_NMI=false
+                ;;
+              --aon-clock)
+                ENABLE_AON_CLOCK=true
+                ;;
+              --no-aon-clock)
+                ENABLE_AON_CLOCK=false
+                ;;
               --help)
                 cat <<'EOF'
-Usage: build-ditdah-e1 [--minimal] [--c|--no-c] [--zcb|--no-zcb] [--pmp-entries 0|4|8] [--zifencei] [--zba|--no-zba] [--zmmul|--no-zmmul] [--multiply-bits 1|2|4] [--fast-small-multiply|--no-fast-small-multiply] [--isolate-multiply-operands|--no-isolate-multiply-operands] [--prefetch-window-bits N] [--trace|--no-trace] [--formal-layers|--no-formal-layers] [--jtag|--no-jtag] [--jtag-idcode ID]
+Usage: build-ditdah-e1 [--minimal] [--c|--no-c] [--zcb|--no-zcb] [--pmp-entries 0|4|8] [--zifencei] [--zba|--no-zba] [--zmmul|--no-zmmul] [--multiply-bits 1|2|4] [--fast-small-multiply|--no-fast-small-multiply] [--isolate-multiply-operands|--no-isolate-multiply-operands] [--prefetch-window-bits N] [--trace|--no-trace] [--formal-layers|--no-formal-layers] [--jtag|--no-jtag] [--jtag-idcode ID] [--dft|--no-dft] [--warm-reset|--no-warm-reset] [--boot-straps|--no-boot-straps] [--nmi|--no-nmi] [--aon-clock|--no-aon-clock]
 
 Generate DitDahE1 Verilog into OUTPUT_DIR, defaulting to ./result.
 Default: Zba, Zmmul and a 64 KiB prefetch window. Use --c for Zca. --minimal disables all
@@ -497,7 +537,12 @@ EOF
             --enableZifencei "$ENABLE_ZIFENCEI" \
             --enableJtag "$ENABLE_JTAG" \
             --enableFormalLayers "$ENABLE_FORMAL_LAYERS" \
-            --jtagIdcode "$JTAG_IDCODE"
+            --jtagIdcode "$JTAG_IDCODE" \
+            --enableDft "$ENABLE_DFT" \
+            --enableWarmReset "$ENABLE_WARM_RESET" \
+            --enableBootStraps "$ENABLE_BOOT_STRAPS" \
+            --enableNmi "$ENABLE_NMI" \
+            --enableAonClock "$ENABLE_AON_CLOCK"
 
           ${runScala} \
             --main-class com.vowstar.ditdah.e1.DitDahE1Module \

@@ -147,7 +147,18 @@ def test_syntheke_full_profile_with_jtag_elaborates_and_lints(tmp_path):
     rtl_dir = out_dir / "rtl"
     soc_sv = (rtl_dir / "DitDahE1SynthekeSoc.sv").read_text(encoding="utf-8")
     soc_header = extract_module_header(soc_sv, "DitDahE1SynthekeSoc")
-    for port in ("jtag_tck", "jtag_trstN", "jtag_tms", "jtag_tdi", "jtag_tdo", "jtag_tdoEnable"):
+    for port in (
+        "jtag_tck",
+        "jtag_trstN",
+        "jtag_tms",
+        "jtag_tdi",
+        "jtag_tdo",
+        "jtag_tdoEnable",
+        "systemReset_reset",
+        "status_halted",
+        "status_lockup",
+        "status_debugWake",
+    ):
         assert re.search(rf"\b{re.escape(port)}\b", soc_header), f"missing {port}"
 
     lint = run_cmd(
