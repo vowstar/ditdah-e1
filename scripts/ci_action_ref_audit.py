@@ -15,6 +15,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 USES_RE = re.compile(r"^(?P<owner>[^/\s]+)/(?P<repo>[^@\s]+)@(?P<ref>[^\s]+)$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def rel(path):
@@ -68,6 +69,26 @@ def check_ref(parsed):
     owner = parsed["owner"]
     repo = parsed["repo"]
     ref = parsed["ref"]
+    if COMMIT_SHA_RE.fullmatch(ref):
+        returncode, payload, error = run_json(
+            [
+                "gh",
+                "api",
+                f"repos/{owner}/{repo}/git/commits/{ref}",
+            ]
+        )
+        if returncode == 0 and payload is not None:
+            return {
+                "status": "pass",
+                "ref_type": "commit",
+                "sha": payload.get("sha") or ref,
+                "object_type": "commit",
+            }
+        return {
+            "status": "missing",
+            "error": error,
+        }
+    last_error = ""
     for ref_type in ("tags", "heads"):
         returncode, payload, error = run_json(
             [

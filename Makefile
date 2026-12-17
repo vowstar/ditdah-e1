@@ -73,8 +73,8 @@ build-syntheke:
 
 package-release:
 	@test -n "$(RELEASE_TAG)" || (echo "RELEASE_TAG is required" >&2; exit 2)
-	nix build .#release-inputs --out-link result/release-inputs
-	nix develop .#release --command python3 scripts/package_release.py \
+	nix build .#release-inputs --no-write-lock-file --out-link result/release-inputs
+	nix develop .#release --no-write-lock-file --command python3 scripts/package_release.py \
 		--tag "$(RELEASE_TAG)" \
 		--input-dir result/release-inputs \
 		--out-dir result/release \

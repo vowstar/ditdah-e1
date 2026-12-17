@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "topModule": "DitDahE1",
+  "profiles": [
+    {
+      "name": "minimal",
+      "description": "Small peripheral controller: RV32E + Zicsr, demand fetch only",
+      "march": "rv32e_zicsr",
+      "mabi": "ilp32e",
+      "requiredRtl": [
+        "DitDahE1.sv",
+        "DitDahE1Gpr.sv"
+      ],
+      "extraFiles": [],
+      "eg4Replacement": false,
+      "config": {
+        "enableAonClock": false,
+        "enableBootStraps": false,
+        "enableC": false,
+        "enableDft": false,
+        "enableFormalLayers": false,
+        "enableJtag": false,
+        "enableNmi": false,
+        "enableTrace": false,
+        "enableWarmReset": false,
+        "enableZba": false,
+        "enableZcb": false,
+        "enableZifencei": false,
+        "enableZmmul": false,
+        "fastSmallMultiply": false,
+        "isolateMultiplyOperands": false,
+        "jtagIdcode": 1,
+        "multiplyBitsPerCycle": 1,
+        "pmpEntries": 0,
+        "prefetchWindowBits": 0,
+        "resetVector": 0
+      }
+    },
+    {
+      "name": "sensor-hub",
+      "description": "Small-ROM sensor controller: RV32EC + Zicsr/Zba/Zmmul/Zcb, 64 KiB prefetch window",
+      "march": "rv32ec_zicsr_zba_zmmul_zcb",
+      "mabi": "ilp32e",
+      "requiredRtl": [
+        "DitDahE1.sv",
+        "DitDahE1Gpr.sv"
+      ],
+      "extraFiles": [],
+      "eg4Replacement": false,
+      "config": {
+        "enableAonClock": false,
+        "enableBootStraps": false,
+        "enableC": true,
+        "enableDft": false,
+        "enableFormalLayers": false,
+        "enableJtag": false,
+        "enableNmi": false,
+        "enableTrace": false,
+        "enableWarmReset": false,
+        "enableZba": true,
+        "enableZcb": true,
+        "enableZifencei": false,
+        "enableZmmul": true,
+        "fastSmallMultiply": true,
+        "isolateMultiplyOperands": true,
+        "jtagIdcode": 1,
+        "multiplyBitsPerCycle": 4,
+        "pmpEntries": 0,
+        "prefetchWindowBits": 16,
+        "resetVector": 0
+      }
+    },
+    {
+      "name": "power-manager",
+      "description": "Always-on wakeup controller: RV32EC + Zicsr, 4-entry PMP, warm reset, AON clock, boot straps, NMI",
+      "march": "rv32ec_zicsr",
+      "mabi": "ilp32e",
+      "requiredRtl": [
+        "DitDahE1.sv",
+        "DitDahE1Gpr.sv"
+      ],
+      "extraFiles": [],
+      "eg4Replacement": false,
+      "config": {
+        "enableAonClock": true,
+        "enableBootStraps": true,
+        "enableC": true,
+        "enableDft": false,
+        "enableFormalLayers": false,
+        "enableJtag": false,
+        "enableNmi": true,
+        "enableTrace": false,
+        "enableWarmReset": true,
+        "enableZba": false,
+        "enableZcb": false,
+        "enableZifencei": false,
+        "enableZmmul": false,
+        "fastSmallMultiply": false,
+        "isolateMultiplyOperands": false,
+        "jtagIdcode": 1,
+        "multiplyBitsPerCycle": 1,
+        "pmpEntries": 4,
+        "prefetchWindowBits": 0,
+        "resetVector": 0
+      }
+    },
+    {
+      "name": "fpga-prototype",
+      "description": "Board bring-up core: RV32E + Zicsr/Zba/Zmmul, 64 KiB prefetch window, plus Anlogic EG4 GPR filelist and SDC",
+      "march": "rv32e_zicsr_zba_zmmul",
+      "mabi": "ilp32e",
+      "requiredRtl": [
+        "DitDahE1.sv",
+        "DitDahE1Gpr.sv"
+      ],
+      "extraFiles": [
+        "fpga/DitDahE1Gpr.v",
+        "fpga/ditdah_e1.sdc"
+      ],
+      "eg4Replacement": true,
+      "config": {
+        "enableAonClock": false,
+        "enableBootStraps": false,
+        "enableC": false,
+        "enableDft": false,
+        "enableFormalLayers": false,
+        "enableJtag": false,
+        "enableNmi": false,
+        "enableTrace": false,
+        "enableWarmReset": false,
+        "enableZba": true,
+        "enableZcb": false,
+        "enableZifencei": false,
+        "enableZmmul": true,
+        "fastSmallMultiply": true,
+        "isolateMultiplyOperands": true,
+        "jtagIdcode": 1,
+        "multiplyBitsPerCycle": 4,
+        "pmpEntries": 0,
+        "prefetchWindowBits": 16,
+        "resetVector": 0
+      }
+    },
+    {
+      "name": "full",
+      "description": "Full integration core: RV32EC + Zicsr/Zifencei/Zba/Zmmul/Zcb, 8-entry PMP, JTAG debug, DFT, wakeup interfaces, clock mux",
+      "march": "rv32ec_zicsr_zifencei_zba_zmmul_zcb",
+      "mabi": "ilp32e",
+      "requiredRtl": [
+        "DitDahE1.sv",
+        "DitDahE1Gpr.sv",
+        "DitDahE1DebugModule.sv",
+        "DitDahE1JtagDtm.sv",
+        "DitDahE1ClockMux.sv"
+      ],
+      "extraFiles": [],
+      "eg4Replacement": false,
+      "config": {
+        "enableAonClock": true,
+        "enableBootStraps": true,
+        "enableC": true,
+        "enableDft": true,
+        "enableFormalLayers": false,
+        "enableJtag": true,
+        "enableNmi": true,
+        "enableTrace": false,
+        "enableWarmReset": true,
+        "enableZba": true,
+        "enableZcb": true,
+        "enableZifencei": true,
+        "enableZmmul": true,
+        "fastSmallMultiply": true,
+        "isolateMultiplyOperands": true,
+        "jtagIdcode": 1,
+        "multiplyBitsPerCycle": 4,
+        "pmpEntries": 8,
+        "prefetchWindowBits": 16,
+        "resetVector": 0
+      }
+    }
+  ]
+}

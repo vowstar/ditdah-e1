@@ -853,6 +853,7 @@ EOF
           pkgs.verilator
           pkgs.lz4
           pkgs.zlib
+          pkgs.reuse
           pythonEnv
         ];
 
@@ -962,9 +963,16 @@ EOF
             mv "$out"/filelist.f.tmp "$out"/filelist.f
           '';
 
-        rtlStandard = mkRtlPackage {
-          name = "standard";
-        };
+        releaseProfiles = (builtins.fromJSON (builtins.readFile ./release/profiles.json)).profiles;
+        rtlReleasePackages = builtins.listToAttrs (map (profile: {
+          name = profile.name;
+          value = mkRtlPackage {
+            name = profile.name;
+            config = profile.config;
+          };
+        }) releaseProfiles);
+
+        rtlStandard = rtlReleasePackages."fpga-prototype";
         rtlJtag = mkRtlPackage {
           name = "jtag";
           config.enableJtag = true;
@@ -973,25 +981,12 @@ EOF
           name = "compressed";
           config.enableC = true;
         };
-        rtlFull = mkRtlPackage {
-          name = "full";
-          config = {
-            enableC = true;
-            enableZifencei = true;
-            enableJtag = true;
-          };
-        };
-        rtlMinimal = mkRtlPackage {
-          name = "minimal";
-          config = minimalIsa;
-        };
-        releaseInputs = pkgs.linkFarm "ditdah-e1-release-inputs" [
-          { name = "standard"; path = rtlStandard; }
-          { name = "jtag"; path = rtlJtag; }
-          { name = "minimal"; path = rtlMinimal; }
-          { name = "compressed"; path = rtlCompressed; }
-          { name = "full"; path = rtlFull; }
-        ];
+        rtlFull = rtlReleasePackages.full;
+        rtlMinimal = rtlReleasePackages.minimal;
+        releaseInputs = pkgs.linkFarm "ditdah-e1-release-inputs" (map (profile: {
+          name = profile.name;
+          path = rtlReleasePackages.${profile.name};
+        }) releaseProfiles);
       in
       {
         packages = {
@@ -999,6 +994,9 @@ EOF
           rtl = rtlStandard;
           rtl-jtag = rtlJtag;
           rtl-minimal = rtlMinimal;
+          rtl-sensor-hub = rtlReleasePackages."sensor-hub";
+          rtl-power-manager = rtlReleasePackages."power-manager";
+          rtl-fpga-prototype = rtlReleasePackages."fpga-prototype";
           rtl-compressed = rtlCompressed;
           rtl-full = rtlFull;
           release-inputs = releaseInputs;

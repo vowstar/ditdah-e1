@@ -23,7 +23,7 @@ The pictured layout predates v1.7.0 and uses its default feature set. Timing use
 | --- | --- | --- |
 | Default | RV32E, Zicsr, Zba, Zmmul | Sequential prefetch in the aligned 64 KiB window containing the reset vector |
 | Compressed | Default plus C (Zca) | Same as default |
-| Full | Compressed plus Zifencei (`FENCE.I`) and JTAG debug | Same as default |
+| Full | Compressed plus Zcb, Zifencei (`FENCE.I`), 8-entry PMP, JTAG debug, DFT and wakeup interfaces | Same as default |
 | Minimal | RV32E, Zicsr | Demand reads only |
 
 On one validated CoreMark iteration, default firmware took 665,163 cycles with zero memory wait states. Compressed firmware took 727,703 cycles and reduced the code section from 10,496 to 7,652 bytes. The same uncompressed binary took 665,163 cycles on both cores. With two read and write wait states, compressed firmware finished in 1,489,816 cycles and default firmware in 1,684,171.
@@ -44,9 +44,17 @@ make verify-signoff
 
 ## RTL releases
 
-Download the unsuffixed archive for the default core. Compile firmware with `-march=rv32e_zicsr_zba_zmmul -mabi=ilp32e` (or `-march=rv32ec_zicsr_zba_zmmul_zcb -mabi=ilp32e` for `C` + `Zcb` builds). Choose `-minimal` for base RV32E with Zicsr, `-compressed` for firmware containing 16-bit instructions or `-full` for all production features. The `-jtag` and `-fpga` archives add debug and EG4 register-file support respectively to the default core. Each archive includes a filelist and a machine-readable configuration. [Release downloads and profile table](https://github.com/vowstar/ditdah-e1/releases/tag/v1.7.0)
+Releases deliver synthesizable SystemVerilog (`.sv`) archives (`DitDahE1` top module) for five scenario profiles defined in `release/profiles.json`, plus `SHA256SUMS`. Every archive omits verification trace ports and assertions, includes `filelist.f`, `ditdah_e1_config.json`, `MANIFEST.json`, and `LICENSE`, and targets `-mabi=ilp32e`.
 
-For EG4, replace `DitDahE1Gpr.sv` in the filelist with `fpga/DitDahE1Gpr.v` and supply the `EG_LOGIC_DRAM` primitive.
+| Archive suffix | Scenario | `-march` |
+| --- | --- | --- |
+| `-minimal` | Small peripheral controller: RV32E + Zicsr, demand fetch | `rv32e_zicsr` |
+| `-sensor-hub` | Small-ROM sensor controller: RV32EC + Zba/Zmmul/Zcb, 64 KiB prefetch | `rv32ec_zicsr_zba_zmmul_zcb` |
+| `-power-manager` | Always-on wakeup controller: RV32EC, PMP4, warm reset, AON clock, straps, NMI | `rv32ec_zicsr` |
+| `-fpga-prototype` | Board bring-up: RV32E + Zba/Zmmul, 64 KiB prefetch, EG4 GPR filelist and SDC | `rv32e_zicsr_zba_zmmul` |
+| `-full` | Full integration: RV32EC + Zifencei/Zba/Zmmul/Zcb, PMP8, JTAG, DFT, wakeup, clock mux | `rv32ec_zicsr_zifencei_zba_zmmul_zcb` |
+
+For Anlogic EG4 in `-fpga-prototype`, compile `filelist_eg4.f` instead of `filelist.f` (substituting `fpga/DitDahE1Gpr.v` for `DitDahE1Gpr.sv`), supply `EG_LOGIC_DRAM`, and adapt `fpga/ditdah_e1.sdc`. Upgrading from v1.7.0: unsuffixed and `-fpga` map to `-fpga-prototype`, `-minimal` to `-minimal`, `-compressed` to `-sensor-hub`, and `-jtag`/`-full` to `-full` (review new PMP, DFT and wakeup ports). Verify downloads with `sha256sum -c SHA256SUMS`.
 
 ## License
 

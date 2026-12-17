@@ -6,6 +6,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,141 +17,127 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      tag-object: ${{ steps.source.outputs.tag-object }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify Release Source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_KEY: 7EFD3BB0CF1513009738D02CAD4E34A8385E3E52
+        shell: bash
+        run: |
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          version=v0.0.0
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version="$GITHUB_REF_NAME"
+            [[ "$version" =~ ^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]
+            test "$version" != "v0.0.0"
+            test "$(git for-each-ref --format='%(objecttype) %(type) %(tag)' "$GITHUB_REF")" = "tag commit $version"
+            test "$(git rev-parse "${GITHUB_REF}^{commit}")" = "$(git rev-parse HEAD)"
+            GNUPGHOME=$(mktemp -d)
+            export GNUPGHOME
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            gh api "users/$GITHUB_REPOSITORY_OWNER/gpg_keys" \
+              --jq '.[] | select(.key_id == "AD4E34A8385E3E52" and .revoked == false) | .raw_key' \
+              | gpg --batch --import
+            git verify-tag --raw "$GITHUB_REF" 2>"$GNUPGHOME/tag-status"
+            awk -v key="$RELEASE_KEY" '
+              $1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == key { valid = 1 }
+              END { exit !valid }
+            ' "$GNUPGHOME/tag-status"
+            echo "tag-object=$(git rev-parse "$GITHUB_REF")" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Nix
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = true
 
       - name: Restore Nix Store
-        uses: nix-community/cache-nix-action@v7
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: nix-release-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'ditdah_e1/**', 'fpga/**', 'scripts/package_release.py') }}
-          restore-prefixes-first-match: nix-release-${{ runner.os }}-
-          save: false
+          primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-${{ hashFiles('flake.lock', 'flake.nix', 'release/profiles.json', 'ditdah_e1/**', 'fpga/**', 'scripts/package_release.py') }}
+          restore-prefixes-first-match: nix-release-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-
+          save: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch }}
+          gc-max-store-size-linux: 14G
 
-      - name: Verify Tag Commit
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_COMMIT: ${{ github.sha }}
+      - name: Run Release Audits And Tests
         run: |
-          test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$RELEASE_COMMIT"
+          nix develop -L .#release --no-write-lock-file --command bash -euc '
+            reuse lint
+            python3 -m pytest \
+              test/test_scripts/test_package_release.py \
+              test/test_scripts/test_workflow_contract.py \
+              test/test_scripts/test_ci_action_ref_audit.py \
+              test/test_scripts/test_migrate_release_names.py
+          '
 
       - name: Build RTL Packages
-        run: nix build .#release-inputs --out-link result/release-inputs
+        run: nix build -L .#release-inputs --no-write-lock-file --out-link result/release-inputs
 
-      - name: Package RTL Release
+      - name: Package And Verify RTL Release
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.source.outputs.version }}
           RELEASE_COMMIT: ${{ github.sha }}
         run: |
-          nix develop .#release --command python3 scripts/package_release.py \
+          nix develop -L .#release --no-write-lock-file --command python3 scripts/package_release.py \
             --tag "$RELEASE_TAG" \
             --commit "$RELEASE_COMMIT" \
             --input-dir result/release-inputs \
-            --out-dir result/release \
+            --out-dir "$RUNNER_TEMP/release" \
             --verify
 
       - name: Upload Release Assets
-        uses: actions/upload-artifact@v7
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ditdah-e1-release-${{ github.ref_name }}
+          name: ditdah-e1-release-${{ steps.source.outputs.version }}
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
-          path: |
-            result/release/ditdah-e1-*.tar.gz
-            result/release/SHA256SUMS
+          path: ${{ runner.temp }}/release/
 
   publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Download Release Assets
-        uses: actions/download-artifact@v8
+      - name: Checkout Publication Script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: ditdah-e1-release-${{ github.ref_name }}
-          path: result/release
+          persist-credentials: false
 
-      - name: Verify Release Assets
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          cd result/release
-          test "$(find . -maxdepth 1 -name '*.tar.gz' -type f | wc -l)" -eq 6
-          test -f "ditdah-e1-${RELEASE_TAG}.tar.gz"
-          test -f "ditdah-e1-${RELEASE_TAG}-jtag.tar.gz"
-          test -f "ditdah-e1-${RELEASE_TAG}-fpga.tar.gz"
-          test -f "ditdah-e1-${RELEASE_TAG}-minimal.tar.gz"
-          test -f "ditdah-e1-${RELEASE_TAG}-compressed.tar.gz"
-          test -f "ditdah-e1-${RELEASE_TAG}-full.tar.gz"
-          sha256sum --check SHA256SUMS
+      - name: Download Release Assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
 
-      - name: Create Draft Release
+      - name: Verify And Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_NOTES: |
-            Choose the unsuffixed archive for the default RV32E core with Zba, Zmmul and a 64 KiB instruction-prefetch window. Compile firmware with `-march=rv32e_zicsr_zba_zmmul -mabi=ilp32e`. Users upgrading firmware built for the v1.6.0 standard core should choose the compressed or full archive.
-
-            | Download | Features beyond RV32E + Zicsr |
-            |---|---|
-            | `ditdah-e1-${{ github.ref_name }}.tar.gz` | Default: Zba, Zmmul, prefetch |
-            | `ditdah-e1-${{ github.ref_name }}-compressed.tar.gz` | Default plus C (Zca) for smaller firmware |
-            | `ditdah-e1-${{ github.ref_name }}-full.tar.gz` | Default plus C, Zifencei (FENCE.I) and JTAG debug |
-            | `ditdah-e1-${{ github.ref_name }}-minimal.tar.gz` | Demand fetch only |
-            | `ditdah-e1-${{ github.ref_name }}-jtag.tar.gz` | Default plus JTAG debug |
-            | `ditdah-e1-${{ github.ref_name }}-fpga.tar.gz` | Default with an Anlogic EG4 register-file option |
-
-            Use `-mabi=ilp32e` for every profile. For compressed use `-march=rv32ec_zicsr_zba_zmmul`. For full use `-march=rv32ec_zicsr_zifencei_zba_zmmul`. For minimal use `-march=rv32e_zicsr`. JTAG and EG4 use the default compiler flags.
-
-            On the same CoreMark test with zero memory wait states, uncompressed firmware took 665,163 cycles on both cores and compressed firmware took 727,703. With two read and write wait states, compressed firmware took 1,489,816 cycles versus 1,684,171 uncompressed.
-
-            Map the aligned 64 KiB window containing the reset vector to side-effect-free executable memory when prefetch is enabled. All six archives omit verification trace and assertions. Set a device-specific JTAG IDCODE when integrating debug. Verify downloads with `SHA256SUMS`.
+          RELEASE_TAG: ${{ needs.build.outputs.version }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "release already exists: $RELEASE_TAG" >&2
-            exit 1
-          fi
-          gh release create "$RELEASE_TAG" \
-            "result/release/ditdah-e1-${RELEASE_TAG}.tar.gz" \
-            "result/release/ditdah-e1-${RELEASE_TAG}-jtag.tar.gz" \
-            "result/release/ditdah-e1-${RELEASE_TAG}-fpga.tar.gz" \
-            "result/release/ditdah-e1-${RELEASE_TAG}-minimal.tar.gz" \
-            "result/release/ditdah-e1-${RELEASE_TAG}-compressed.tar.gz" \
-            "result/release/ditdah-e1-${RELEASE_TAG}-full.tar.gz" \
-            result/release/SHA256SUMS \
-            --draft \
-            --verify-tag \
-            --title "DitDah-E1 ${RELEASE_TAG}" \
-            --notes "$RELEASE_NOTES"
-
-      - name: Verify And Publish Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          asset_count=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')
-          test "$asset_count" -eq 7
-          while read -r digest filename; do
-            remote=$(gh release view "$RELEASE_TAG" --json assets \
-              --jq ".assets[] | select(.name == \"$filename\") | .digest")
-            test "$remote" = "sha256:$digest"
-          done < result/release/SHA256SUMS
-          checksum_digest=$(sha256sum result/release/SHA256SUMS | cut -d' ' -f1)
-          remote_checksum=$(gh release view "$RELEASE_TAG" --json assets \
-            --jq '.assets[] | select(.name == "SHA256SUMS") | .digest')
-          test "$remote_checksum" = "sha256:$checksum_digest"
-          gh release edit "$RELEASE_TAG" --draft=false
+          python3 scripts/package_release.py publish \
+            --tag "$RELEASE_TAG" \
+            --out-dir "$RUNNER_TEMP/release" \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag-object "$TAG_OBJECT"

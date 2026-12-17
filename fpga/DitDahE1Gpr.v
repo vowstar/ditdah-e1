@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 // SPDX-License-Identifier: MIT
 //
-// Distributed-RAM register file for Anlogic EG4 FPGAs. Compile this file
-// instead of the generated DitDahE1Gpr.sv. No-JTAG configuration only:
-// the core ties raddr3 and clearAll low, and reset-to-zero is not
-// architecturally required, so both are no-ops here.
+// Distributed-RAM register file for Anlogic EG4 FPGAs. Compile via
+// filelist_eg4.f instead of the generated DitDahE1Gpr.sv. No-JTAG
+// configuration only: the core ties raddr3 and clearAll low, and
+// reset-to-zero is not architecturally required, so both are no-ops here.
 module DitDahE1Gpr(
   input         clock,
   input         reset,
@@ -44,7 +44,7 @@ module DitDahE1Gpr(
           .waddr(waddr[3:0]),
           .wclk (clock),
           .we   (wr),
-          .do   (q[p][b*8 +: 8]),
+          .\do  (q[p][b*8 +: 8]),
           .raddr(ra[p][3:0])
         );
       end

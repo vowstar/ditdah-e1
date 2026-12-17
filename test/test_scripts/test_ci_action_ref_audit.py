@@ -104,3 +104,78 @@ jobs:
     report = json.loads((out_dir / "ci_action_refs.json").read_text(encoding="utf-8"))
     assert report["status"] == "fail"
     assert any("Unsupported action reference syntax" in item for item in report["missing"])
+
+
+def test_ci_action_ref_audit_supports_pinned_commit_shas(tmp_path, monkeypatch):
+    sha = "d23441a48e516b6c34aea4fa41551a30e30af803"
+    workflow_path = write_workflow(
+        tmp_path,
+        f"""\
+name: Pinned Workflow
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@{sha}
+""",
+    )
+    seen = []
+
+    def fake_run_json(cmd):
+        seen.append(cmd)
+        if cmd[2] == f"repos/actions/checkout/git/commits/{sha}":
+            return 0, {"sha": sha}, ""
+        return 1, None, "not found"
+
+    monkeypatch.setattr(ci_action_ref_audit, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        ci_action_ref_audit.shutil,
+        "which",
+        lambda name: "/usr/bin/gh" if name == "gh" else None,
+    )
+    monkeypatch.setattr(ci_action_ref_audit, "run_json", fake_run_json)
+
+    report = ci_action_ref_audit.build_report(workflow_path)
+    assert report["status"] == "pass"
+    assert report["missing"] == []
+    assert report["refs"][0]["check"] == {
+        "status": "pass",
+        "ref_type": "commit",
+        "sha": sha,
+        "object_type": "commit",
+    }
+    assert seen == [["gh", "api", f"repos/actions/checkout/git/commits/{sha}"]]
+
+
+def test_ci_action_ref_audit_reports_missing_pinned_commit_sha(tmp_path, monkeypatch):
+    sha = "0" * 40
+    workflow_path = write_workflow(
+        tmp_path,
+        f"""\
+name: Pinned Workflow
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@{sha}
+""",
+    )
+
+    monkeypatch.setattr(ci_action_ref_audit, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        ci_action_ref_audit.shutil,
+        "which",
+        lambda name: "/usr/bin/gh" if name == "gh" else None,
+    )
+    monkeypatch.setattr(
+        ci_action_ref_audit,
+        "run_json",
+        lambda cmd: (1, None, "Not Found"),
+    )
+
+    report = ci_action_ref_audit.build_report(workflow_path)
+    assert report["status"] == "fail"
+    assert report["refs"][0]["check"]["status"] == "missing"
+    assert any(sha in item for item in report["missing"])
