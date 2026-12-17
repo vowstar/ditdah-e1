@@ -79,7 +79,7 @@ jobs:
         run: |
           nix develop -L .#release --no-write-lock-file --command bash -euc '
             reuse lint
-            python3 -m pytest \
+            pytest \
               test/test_scripts/test_package_release.py \
               test/test_scripts/test_workflow_contract.py \
               test/test_scripts/test_ci_action_ref_audit.py \

@@ -849,12 +849,12 @@ EOF
         ];
 
         releaseBuildInputs = [
+          pythonEnv
           pkgs.iverilog
           pkgs.verilator
           pkgs.lz4
           pkgs.zlib
           pkgs.reuse
-          pythonEnv
         ];
 
         defaultBuildInputs = [
