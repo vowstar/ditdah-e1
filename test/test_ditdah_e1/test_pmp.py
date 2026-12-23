@@ -8,8 +8,10 @@ import cocotb
 from cocotb.triggers import RisingEdge, with_timeout
 
 from test_ditdah_e1 import (
-    CSR_MTVEC, assert_trace, collect_trace, csrrs, csrrw, i_type, j_type,
-    pack_halfwords, pack_words, s_type, start_core,
+    C_NOP, CSR_MCAUSE, CSR_MEPC, CSR_MTVAL, CSR_MTVEC, assert_trace, c_branch,
+    c_ebreak, c_j, collect_trace, csrrs, csrrw, i_type, j_type, pack_halfwords,
+    pack_words, s_type, serve_axi_reads, start_core,
+    start_core_without_axi_slave,
 )
 
 CSR_PMPCFG0 = 0x3A0
@@ -276,3 +278,108 @@ async def pmp8_upper_bank_enforcement(dut):
     assert events[6]["rd_wdata"] == (PMP_L | PMP_NA4)
     assert events[8]["trap"] == 1
     assert (events[8]["mcause"], events[8]["mtval"], events[8]["cause"]) == (5, 0x300, 11)
+
+
+@cocotb.test(skip=(int(os.environ.get("TEST_PMP_ENTRIES", "0")) == 0) or (os.environ.get("TEST_COMPRESSED") != "1"))
+@cocotb.parametrize(kind=["c_j", "c_beqz_taken", "c_ebreak", "c_beqz_fallthrough"])
+async def pmp_rvc16_at_0xffe_denied_and_slverr_no_leak_and_fallthrough(dut, kind):
+    if kind == "c_j":
+        hi_insn = c_j(5, 0x0F80 - 0x0FFE)
+        x8_init = 0
+        count = 10
+    elif kind == "c_beqz_taken":
+        hi_insn = c_branch(6, 8, 0x0F80 - 0x0FFE)
+        x8_init = 0
+        count = 10
+    elif kind == "c_ebreak":
+        hi_insn = c_ebreak()
+        x8_init = 0
+        count = 12
+    else:
+        hi_insn = c_branch(6, 8, 0x0F80 - 0x0FFE)
+        x8_init = 1
+        count = 13
+    words = {
+        0x0000: i_type(0x040, 0, 0, 1),
+        0x0004: csrrw(CSR_MTVEC, 1, 0),
+        0x0008: i_type(0x1000 >> 2, 0, 0, 2),
+        0x000C: csrrw(CSR_PMPADDR0, 2, 0),
+        0x0010: i_type(PMP_L | PMP_NA4, 0, 0, 2),
+        0x0014: csrrw(CSR_PMPCFG0, 2, 0),
+        0x0018: i_type(x8_init, 0, 0, 8),
+        0x001C: j_type(0x0FFE - 0x001C, 0),
+        0x0FFC: ((hi_insn & 0xFFFF) << 16) | C_NOP,
+        0x0F80: i_type(0x5A, 0, 0, 9),
+        0x0F84: j_type(0, 0),
+        0x0040: csrrs(CSR_MEPC, 0, 10),
+        0x0044: csrrs(CSR_MTVAL, 0, 11),
+        0x0048: csrrs(CSR_MCAUSE, 0, 12),
+        0x004C: j_type(0, 0),
+    }
+    ar_log = []
+    await start_core_without_axi_slave(dut)
+    responder = cocotb.start_soon(
+        serve_axi_reads(dut, words, slverr_addrs={0x1000}, ar_log=ar_log)
+    )
+    try:
+        events = await with_timeout(collect_trace(dut, count), 20, "us")
+    finally:
+        responder.kill()
+    assert 0x1000 not in ar_log, f"PMP-denied 0x1000 must never be requested on AXI AR: {ar_log}"
+    at_ffe = events[8]
+    if kind in ("c_j", "c_beqz_taken"):
+        assert (at_ffe["pc"], at_ffe["len"], at_ffe["trap"], at_ffe["next_pc"]) == (0x0FFE, 2, 0, 0x0F80)
+        assert (events[9]["pc"], events[9]["trap"], events[9]["rd"], events[9]["rd_wdata"]) == (0x0F80, 0, 9, 0x5A)
+    elif kind == "c_ebreak":
+        assert (at_ffe["pc"], at_ffe["len"], at_ffe["trap"], at_ffe["cause"], at_ffe["mcause"]) == (0x0FFE, 2, 1, 2, 3)
+        assert (at_ffe["mepc"], at_ffe["next_pc"]) == (0x0FFE, 0x0040)
+        assert (events[9]["rd_wdata"], events[11]["rd_wdata"]) == (0x0FFE, 3)
+    else:
+        assert (at_ffe["pc"], at_ffe["len"], at_ffe["trap"], at_ffe["next_pc"]) == (0x0FFE, 2, 0, 0x1000)
+        fault = events[9]
+        assert (fault["pc"], fault["trap"], fault["cause"]) == (0x1000, 1, 10)
+        assert (fault["mepc"], fault["mtval"], fault["mcause"]) == (0x1000, 0x1000, 1)
+        assert (events[10]["rd_wdata"], events[11]["rd_wdata"], events[12]["rd_wdata"]) == (0x1000, 0x1000, 1)
+
+
+@cocotb.test(skip=(int(os.environ.get("TEST_PMP_ENTRIES", "0")) == 0) or (os.environ.get("TEST_COMPRESSED") != "1"))
+async def pmp_straddled_32bit_wraparound_0xfffffffe_fault(dut):
+    straddle_word = i_type(5, 0, 0, 4)
+    words = {
+        0x0000: i_type(0x040, 0, 0, 1),
+        0x0004: csrrw(CSR_MTVEC, 1, 0),
+        0x0008: csrrw(CSR_PMPADDR0, 0, 0),
+        0x000C: i_type(PMP_L | PMP_NA4, 0, 0, 2),
+        0x0010: csrrw(CSR_PMPCFG0, 2, 0),
+        0x0014: i_type(-2, 0, 0, 3),
+        0x0018: i_type(0, 3, 0, 0, opcode=0x67),
+        0xFFFF_FFFC: ((straddle_word & 0xFFFF) << 16) | C_NOP,
+        0x0040: csrrs(CSR_MEPC, 0, 5),
+        0x0044: csrrs(CSR_MTVAL, 0, 6),
+        0x0048: csrrs(CSR_MCAUSE, 0, 7),
+        0x004C: j_type(0, 0),
+    }
+    ar_log = []
+    await start_core_without_axi_slave(dut)
+    responder = cocotb.start_soon(
+        serve_axi_reads(
+            dut,
+            words,
+            slverr_fn=lambda addr, seen: addr == 0x0000_0000 and (0xFFFF_FFFC in seen),
+            ar_log=ar_log,
+        )
+    )
+    try:
+        events = await with_timeout(collect_trace(dut, 11), 20, "us")
+    finally:
+        responder.kill()
+    wrap_idx = ar_log.index(0xFFFF_FFFC)
+    assert 0x0000_0000 not in ar_log[wrap_idx + 1:], (
+        f"PMP-denied wraparound 0x0000_0000 must not leak onto AXI AR: {ar_log}"
+    )
+    fault = events[7]
+    assert fault["trap"] == 1
+    assert (fault["pc"], fault["next_pc"], fault["cause"]) == (0xFFFF_FFFE, 0x0040, 10)
+    assert (fault["mepc"], fault["mtval"], fault["mcause"]) == (0xFFFF_FFFE, 0x0000_0000, 1)
+    assert fault["mem_addr"] == 0x0000_0000
+    assert (events[8]["rd_wdata"], events[9]["rd_wdata"], events[10]["rd_wdata"]) == (0xFFFF_FFFE, 0x0000_0000, 1)

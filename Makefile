@@ -137,10 +137,16 @@ test-syntheke:
 test-jtag: build-jtag
 	$(MAKE) -C test/test_jtag
 
-.PHONY: test-jtag-prefetch test-tapeout-ports
+.PHONY: test-jtag-prefetch test-jtag-straddle test-tapeout-ports
 test-jtag-prefetch:
 	OUTPUT_DIR=result/$@ build-ditdah-e1 --jtag --prefetch-window-bits 6 --zba --zifencei --zmmul --multiply-bits 4 --fast-small-multiply
 	$(MAKE) -C test/test_jtag MODULE=test_jtag_prefetch \
+		VERILOG_DIR=$(abspath result/$@) SIM_BUILD=$(abspath result/$@/sim_build) \
+		COCOTB_RESULTS_FILE=$(abspath result/$@/results.xml)
+
+test-jtag-straddle:
+	OUTPUT_DIR=result/$@ build-ditdah-e1 --no-trace --c --jtag --prefetch-window-bits 6 --zba --zifencei --zmmul --multiply-bits 4 --fast-small-multiply
+	$(MAKE) -C test/test_jtag MODULE=test_jtag_straddle \
 		VERILOG_DIR=$(abspath result/$@) SIM_BUILD=$(abspath result/$@/sim_build) \
 		COCOTB_RESULTS_FILE=$(abspath result/$@/results.xml)
 

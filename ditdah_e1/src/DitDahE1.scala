@@ -197,8 +197,7 @@ object DitDahE1Module
       csrMtval := standardTrapValue
       when(wrMtval) { csrMtval := csrWriteData.asUInt }
       when(takeAnyNmi | takeSleepIrq | takeMemIrq | takeCommitIrq) { csrMtval := 0.U(parameter.xlen) }
-      when(fetchResponseError) { csrMtval := pc }
-      when(fetchPmpFault) { csrMtval := fetchFaultTval }
+      when(fetchResponseError | fetchPmpFault) { csrMtval := fetchFaultTval }
       when(loadResponseError | storeResponseError) { csrMtval := memAddrReg }
     }
     connectPmpWrites(commitCsrWrite, csrAddr, csrWriteData, pmpStateOpt, parameter)
@@ -231,7 +230,7 @@ object DitDahE1Module
       InstanceContext,
       ClockScope,
       ResetScope
-  ): Unit =
+  ): Referable[Bool] =
     val active = RegInit(false.B)
     val count = Reg(UInt(6))
     val upper = Reg(Bits(33))
@@ -301,6 +300,7 @@ object DitDahE1Module
     when(isMultiply) {
       execWdata := (funct3 === 0.B(3)).?(lower.asUInt, upper.bits(31, 0).asUInt)
     }
+    active
 
   private def connectMemFormat(
       parameter: DitDahE1Parameter,
@@ -1478,26 +1478,28 @@ object DitDahE1Module
     when(isAluLogic) {
       execWdata := logicResult
     }
-    if parameter.enableZmmul then
-      connectMultiply(
-        parameter,
-        fetchResponseOk,
-        coreSleeping,
-        stateStraddle,
-        stateRun,
-        straddled32,
-        isMultiply,
-        regAccessIllegal,
-        debugHaltReq,
-        debugResetReq,
-        funct3,
-        rs1Data,
-        rs2Data,
-        fetchRequest,
-        instrRdata,
-        instrReady,
-        execWdata
-      )
+    val mulActive: Referable[Bool] =
+      if parameter.enableZmmul then
+        connectMultiply(
+          parameter,
+          fetchResponseOk,
+          coreSleeping,
+          stateStraddle,
+          stateRun,
+          straddled32,
+          isMultiply,
+          regAccessIllegal,
+          debugHaltReq,
+          debugResetReq,
+          funct3,
+          rs1Data,
+          rs2Data,
+          fetchRequest,
+          instrRdata,
+          instrReady,
+          execWdata
+        )
+      else false.B
     when(isCsr) {
       execWdata := csrReadData.asUInt
     }
@@ -2076,7 +2078,7 @@ object DitDahE1Module
           traceRs1RdataReg := 0.U(parameter.xlen)
           traceRs2AddrReg := 0.U(5)
           traceRs2RdataReg := 0.U(parameter.xlen)
-          traceMemAddrReg := (fetchPmpFault.?(fetchFaultTval, pc).asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
+          traceMemAddrReg := (fetchFaultTval.asBits.bits(parameter.xlen - 1, 2) ## 0.B(2)).asUInt
           traceMemFaultReg := true.B
           traceMemFaultRmaskReg := 0.U(4)
           traceMemFaultWmaskReg := 0.U(4)
@@ -2311,6 +2313,8 @@ object DitDahE1Module
         irqMip, irqTrapPending, irqEnabledMask,
         postCommitMstatus, postCommitIrqTrapPending, postCommitIrqEnabledMask,
         instrAddr, fetchPmpDeny, fetchFaultTval, fetchArValid,
+        pcPlus2, pcHalfwordHigh, instrCompressed, fetchResponseOk,
+        fetchOutstanding, mulActive, debugDpc,
         memAddr, isStore, dataPmpDeny, loadPmpFault, storePmpFault,
         commitNow, standardTrapCause, standardTrapValue,
         csrWriteEnable, csrAddr, csrWriteData
@@ -2439,6 +2443,13 @@ object DitDahE1Module
       fetchPmpDeny: Referable[Bool],
       fetchFaultTval: Referable[UInt],
       fetchArValid: Referable[Bool],
+      pcPlus2: Referable[UInt],
+      pcHalfwordHigh: Referable[Bool],
+      instrCompressed: Referable[Bool],
+      fetchResponseOk: Referable[Bool],
+      fetchOutstanding: Referable[Bool],
+      mulActive: Referable[Bool],
+      debugDpc: Option[Referable[UInt]],
       memAddr: Referable[UInt],
       isStore: Referable[Bool],
       dataPmpDeny: Referable[Bool],
@@ -2503,7 +2514,15 @@ object DitDahE1Module
         irqEnabledMask = irqEnabledMask,
         postCommitMstatus = postCommitMstatus,
         postCommitIrqTrapPending = postCommitIrqTrapPending,
-        postCommitIrqEnabledMask = postCommitIrqEnabledMask
+        postCommitIrqEnabledMask = postCommitIrqEnabledMask,
+        pcPlus2 = pcPlus2,
+        pcHalfwordHigh = pcHalfwordHigh,
+        instrCompressed = instrCompressed,
+        fetchResponseOk = fetchResponseOk,
+        instrAddr = instrAddr,
+        fetchOutstanding = fetchOutstanding,
+        mulActive = mulActive,
+        debugDpc = debugDpc
       )
     )
     connectPmpFormal(

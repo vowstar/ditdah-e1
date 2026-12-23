@@ -84,7 +84,15 @@ case class DitDahE1FormalCoreSignals(
     irqEnabledMask: Referable[Bits],
     postCommitMstatus: Referable[Bits],
     postCommitIrqTrapPending: Referable[Bool],
-    postCommitIrqEnabledMask: Referable[Bits]
+    postCommitIrqEnabledMask: Referable[Bits],
+    pcPlus2: Referable[UInt],
+    pcHalfwordHigh: Referable[Bool],
+    instrCompressed: Referable[Bool],
+    fetchResponseOk: Referable[Bool],
+    instrAddr: Referable[UInt],
+    fetchOutstanding: Referable[Bool],
+    mulActive: Referable[Bool],
+    debugDpc: Option[Referable[UInt]]
 )
 
 /** Dual-engine formal SVA helpers emitted into the top-level Formal layer. */
@@ -750,6 +758,71 @@ object DitDahE1Sva:
       // Fast 2-cycle WFI IRQ wake bound (core wakes on the immediate next cycle).
       DitDahE1Formal.assertActive(wfiCounter < 2.U(4), "wfi_wake_bounded")
 
+      // Inductive alignment and multiply-fetch invariants for unbounded proofs.
+      DitDahE1Formal.assertActive(
+        core.pc.asBits.bits(parameter.pcAlignmentBits - 1, 0) === 0.B(parameter.pcAlignmentBits),
+        "pc_aligned"
+      )
+      DitDahE1Formal.assertActive(
+        core.csrMepc.asBits.bits(parameter.pcAlignmentBits - 1, 0) === 0.B(parameter.pcAlignmentBits),
+        "mepc_aligned"
+      )
+      core.debugDpc.foreach { dpc =>
+        DitDahE1Formal.assertActive(
+          dpc.asBits.bits(parameter.pcAlignmentBits - 1, 0) === 0.B(parameter.pcAlignmentBits),
+          "dpc_aligned"
+        )
+      }
+      if parameter.enableZmmul then
+        DitDahE1Formal.assertActive(
+          !core.mulActive | (!core.fetchOutstanding & (core.stateRun | core.stateStraddle)),
+          "mul_active_fetch_idle"
+        )
+
+      val prevStraddleBusFault = RegInit(false.B)
+      val prevStraddlePmpFault = RegInit(false.B)
+      val prevRunFetchFault = RegInit(false.B)
+      val prevFetchPc = RegInit(0.U(xlen))
+      val prevFetchPcPlus2 = RegInit(0.U(xlen))
+      prevStraddleBusFault := core.stateStraddle & core.fetchResponseError & !core.debugResetReq
+      prevStraddlePmpFault := core.stateStraddle & core.fetchPmpFault & !core.debugResetReq
+      prevRunFetchFault := core.stateRun & (core.fetchPmpFault | core.fetchResponseError) & !core.debugResetReq
+      prevFetchPc := core.pc
+      prevFetchPcPlus2 := core.pcPlus2
+
+      DitDahE1Formal.assertActive(
+        !prevStraddleBusFault | (
+          (core.csrMcause === StandardCause.INSTRUCTION_ACCESS_FAULT.B(xlen)) &
+            (core.csrMepc === prevFetchPc) &
+            (core.csrMtval === prevFetchPcPlus2)
+        ),
+        "straddle_bus_fault_mtval_pc_plus_2"
+      )
+      DitDahE1Formal.assertActive(
+        !prevStraddlePmpFault | (
+          (core.csrMepc === prevFetchPc) &
+            (core.csrMtval === prevFetchPcPlus2)
+        ),
+        "straddle_pmp_fault_epc_tval"
+      )
+      DitDahE1Formal.assertActive(
+        !prevRunFetchFault | (
+          (core.csrMepc === prevFetchPc) &
+            (core.csrMtval === prevFetchPc)
+        ),
+        "run_fetch_fault_epc_tval"
+      )
+      DitDahE1Formal.assertActive(
+        !(core.stateRun & core.pcHalfwordHigh & core.instrCompressed & core.fetchResponseOk) |
+          (!core.fetchResponseError & !core.fetchPmpFault),
+        "rvc16_high_half_no_next_word_fault_leak"
+      )
+      DitDahE1Formal.assertActive(
+        (!core.stateStraddle | (core.instrAddr === core.pcPlus2)) &
+          (!core.stateRun | (core.instrAddr === (core.pc.asBits.bits(xlen - 1, 2) ## 0.B(2)).asUInt)),
+        "straddle_addr_exact"
+      )
+
     layer("Liveness"):
       DitDahE1Formal.assertEventually(sleepWithIrq, !asleep, "wfi_eventually_wakes")
 
@@ -778,3 +851,17 @@ object DitDahE1Sva:
       if parameter.enableJtag then
         DitDahE1Formal.coverActive(core.stateDebug, "cover_debug_halted")
         DitDahE1Formal.coverActive(core.debugResetReq, "cover_debug_reset_req")
+      if parameter.enableC then
+        DitDahE1Formal.coverActive(
+          core.stateStraddle & core.fetchResponseError & !core.debugResetReq,
+          "cover_straddle_bus_fault"
+        )
+        DitDahE1Formal.coverActive(
+          core.stateRun & core.pcHalfwordHigh & core.instrCompressed & core.fetchResponseOk,
+          "cover_rvc16_high_half_ok"
+        )
+        if parameter.pmpEntries > 0 then
+          DitDahE1Formal.coverActive(
+            core.stateStraddle & core.fetchPmpFault & !core.debugResetReq,
+            "cover_straddle_pmp_fault"
+          )

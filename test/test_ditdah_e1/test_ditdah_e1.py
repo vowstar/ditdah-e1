@@ -492,6 +492,57 @@ async def drive_axi_read(dut, expected_addr, data, expected_prot=None, resp=AXI_
     return request
 
 
+async def serve_axi_reads(
+    dut,
+    words_by_addr,
+    slverr_addrs=(),
+    slverr_fn=None,
+    ar_log=None,
+    max_cycles=2000,
+):
+    pending = []
+    slverr_set = set(slverr_addrs)
+    seen_addrs = []
+    dut.axi_ar_ready.value = 0
+    dut.axi_r_valid.value = 0
+    dut.axi_r_bits_data.value = 0
+    dut.axi_r_bits_resp.value = AXI_OKAY
+    for _ in range(max_cycles):
+        if pending:
+            _, r_data, r_resp = pending[0]
+            dut.axi_r_valid.value = 1
+            dut.axi_r_bits_data.value = r_data
+            dut.axi_r_bits_resp.value = r_resp
+        else:
+            dut.axi_r_valid.value = 0
+            dut.axi_r_bits_data.value = 0
+            dut.axi_r_bits_resp.value = AXI_OKAY
+
+        ar_ready = 1 if len(pending) < 2 else 0
+        dut.axi_ar_ready.value = ar_ready
+        await Timer(1, unit="ns")
+
+        ar_fire = bool(ar_ready and is_one(dut.axi_ar_valid))
+        ar_addr = int(dut.axi_ar_bits_addr.value) if ar_fire else None
+        r_fire = bool(pending and is_one(dut.axi_r_ready))
+
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+
+        if r_fire:
+            pending.pop(0)
+        if ar_fire:
+            is_err = (ar_addr in slverr_set) or (
+                slverr_fn is not None and bool(slverr_fn(ar_addr, seen_addrs))
+            )
+            seen_addrs.append(ar_addr)
+            if ar_log is not None:
+                ar_log.append(ar_addr)
+            r_data = 0 if is_err else (words_by_addr.get(ar_addr, NOP) & 0xFFFF_FFFF)
+            r_resp = AXI_SLVERR if is_err else AXI_OKAY
+            pending.append((ar_addr, r_data, r_resp))
+
+
 async def accept_axi_write_address(dut, expected_addr=None, expected_prot=None, max_cycles=100):
     for _ in range(max_cycles):
         await RisingEdge(dut.clk)
@@ -2717,3 +2768,64 @@ async def compliance_ebreak(dut):
 @cocotb.test()
 async def compliance_mret_return(dut):
     await _run_compliance_program(dut, "mret_return")
+
+
+@cocotb.test()
+async def straddled_32bit_0xffe_to_0x1000_axi_slverr_no_prefetch(dut):
+    straddle_word = i_type(5, 0, 0, 3)
+    words = {
+        0x0000: i_type(0x040, 0, 0, 1),
+        0x0004: csrrw(CSR_MTVEC, 1, 0),
+        0x0008: j_type(0x0FFE - 0x0008, 0),
+        0x0FFC: ((straddle_word & 0xFFFF) << 16) | C_NOP,
+        0x0040: csrrs(CSR_MEPC, 0, 4),
+        0x0044: csrrs(CSR_MTVAL, 0, 5),
+        0x0048: csrrs(CSR_MCAUSE, 0, 6),
+        0x004C: j_type(0, 0),
+    }
+    await start_core_without_axi_slave(dut)
+    responder = cocotb.start_soon(serve_axi_reads(dut, words, slverr_addrs={0x1000}))
+    try:
+        events = await with_timeout(collect_trace(dut, 7), 20, "us")
+    finally:
+        responder.kill()
+    fault = events[3]
+    assert fault["trap"] == 1
+    assert (fault["pc"], fault["next_pc"], fault["cause"]) == (0x0FFE, 0x0040, AXI_ERROR_CAUSE)
+    assert (fault["mepc"], fault["mtval"], fault["mcause"]) == (0x0FFE, 0x1000, 1)
+    assert fault["mem_addr"] == 0x1000
+    assert (events[4]["rd_wdata"], events[5]["rd_wdata"], events[6]["rd_wdata"]) == (0x0FFE, 0x1000, 1)
+
+
+@cocotb.test()
+async def straddled_32bit_wraparound_0xfffffffe_axi_slverr_no_prefetch(dut):
+    straddle_word = i_type(5, 0, 0, 4)
+    words = {
+        0x0000: i_type(0x040, 0, 0, 1),
+        0x0004: csrrw(CSR_MTVEC, 1, 0),
+        0x0008: i_type(-2, 0, 0, 3),
+        0x000C: i_type(0, 3, 0, 0, opcode=0x67),
+        0xFFFF_FFFC: ((straddle_word & 0xFFFF) << 16) | C_NOP,
+        0x0040: csrrs(CSR_MEPC, 0, 5),
+        0x0044: csrrs(CSR_MTVAL, 0, 6),
+        0x0048: csrrs(CSR_MCAUSE, 0, 7),
+        0x004C: j_type(0, 0),
+    }
+    await start_core_without_axi_slave(dut)
+    responder = cocotb.start_soon(
+        serve_axi_reads(
+            dut,
+            words,
+            slverr_fn=lambda addr, seen: addr == 0x0000_0000 and (0xFFFF_FFFC in seen),
+        )
+    )
+    try:
+        events = await with_timeout(collect_trace(dut, 8), 20, "us")
+    finally:
+        responder.kill()
+    fault = events[4]
+    assert fault["trap"] == 1
+    assert (fault["pc"], fault["next_pc"], fault["cause"]) == (0xFFFF_FFFE, 0x0040, AXI_ERROR_CAUSE)
+    assert (fault["mepc"], fault["mtval"], fault["mcause"]) == (0xFFFF_FFFE, 0x0000_0000, 1)
+    assert fault["mem_addr"] == 0x0000_0000
+    assert (events[5]["rd_wdata"], events[6]["rd_wdata"], events[7]["rd_wdata"]) == (0xFFFF_FFFE, 0x0000_0000, 1)

@@ -146,6 +146,39 @@ def strip_sv_properties(text: str, labels: set[str]) -> str:
     return out
 
 
+STRADDLE_PROVE_BASE_LABELS = {
+    "pc_aligned",
+    "mepc_aligned",
+    "straddle_bus_fault_mtval_pc_plus_2",
+    "straddle_pmp_fault_epc_tval",
+    "run_fetch_fault_epc_tval",
+    "rvc16_high_half_no_next_word_fault_leak",
+    "straddle_addr_exact",
+}
+
+
+def keep_sv_properties(text: str, labels: set[str]) -> str:
+    """Keep only named SVA assert properties for standalone inductive proofs."""
+    pattern = re.compile(
+        r"^([ \t]*([A-Za-z_][A-Za-z0-9_$]*):\s*assert\s+property\s*\(.*?;[^\n]*)$",
+        re.M | re.S,
+    )
+    found: set[str] = set()
+
+    def repl(match: re.Match[str]) -> str:
+        label = match.group(2)
+        if label in labels:
+            found.add(label)
+            return match.group(1)
+        return f"  // omitted non-target property: {label}"
+
+    out = pattern.sub(repl, text)
+    missing = labels - found
+    if missing:
+        raise RuntimeError(f"Expected properties not found to keep: {sorted(missing)}")
+    return out
+
+
 def collect_formal_sources(
     rtl_dir: Path,
     top: str,
@@ -211,6 +244,7 @@ def run_slang_sby_task(
     exclude_modules: set[str] | None = None,
     exclude_assume_modules: set[str] | None = None,
     strip_assume_labels: dict[str, set[str]] | None = None,
+    keep_safety_labels: dict[str, set[str]] | None = None,
     rtl_files_override: list[Path] | None = None,
     mutated_files: dict[str, str] | None = None,
     reset_signal: str = "reset_reset",
@@ -230,6 +264,7 @@ def run_slang_sby_task(
     excluded = exclude_modules or set()
     excl_assume = excluded | (exclude_assume_modules or set())
     strip_labels = strip_assume_labels or {}
+    keep_labels = keep_safety_labels or {}
 
     rtl_files, formal_files = collect_formal_sources(
         rtl_dir,
@@ -285,6 +320,9 @@ def run_slang_sby_task(
             modified = True
         if src.name in strip_labels:
             text = strip_sv_properties(text, strip_labels[src.name])
+            modified = True
+        if src.name in keep_labels:
+            text = keep_sv_properties(text, keep_labels[src.name])
             modified = True
         if modified:
             dst = task_root / src.name
@@ -457,7 +495,7 @@ def mutate_once(path: Path, pattern: str, replacement: str, *, regex: bool = Fal
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run yosys-slang SBY prove/cover/mutation gate over Formal layers")
     parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "result" / "formal" / "layers")
-    parser.add_argument("--suite", choices=("all", "core-minimal", "units"), default="all")
+    parser.add_argument("--suite", choices=("all", "core-minimal", "units", "rvc-straddle"), default="all")
     parser.add_argument("--core-depth", type=int, default=14)
     parser.add_argument("--jobs", type=int, default=formal_jobs())
     parser.add_argument("--report", type=Path, default=None)
@@ -474,7 +512,69 @@ def main() -> int:
     declared: dict[str, dict[str, int]] = {}
     tasks: list[dict] = []
 
-    if args.suite == "core-minimal":
+    if args.suite == "rvc-straddle":
+        c_pmp4_min_dir = rtl_root / "c_pmp4_minimal"
+        c_pmp4_full_dir = rtl_root / "c_pmp4_prefetch"
+        c_pmp4_jtag_dir = rtl_root / "c_pmp4_jtag"
+        build_times["c_pmp4_minimal"] = build_core_profile(
+            c_pmp4_min_dir, ["--minimal", "--c", "--pmp-entries", "4"]
+        )
+        build_times["c_pmp4_prefetch"] = build_core_profile(
+            c_pmp4_full_dir, ["--c", "--pmp-entries", "4"]
+        )
+        build_times["c_pmp4_jtag"] = build_core_profile(
+            c_pmp4_jtag_dir,
+            ["--minimal", "--c", "--pmp-entries", "4", "--prefetch-window-bits", "6", "--jtag"],
+        )
+        declared["c_pmp4_minimal"] = count_declared_properties(c_pmp4_min_dir / "formal", "DitDahE1")
+        declared["c_pmp4_prefetch"] = count_declared_properties(c_pmp4_full_dir / "formal", "DitDahE1")
+        declared["c_pmp4_jtag"] = count_declared_properties(c_pmp4_jtag_dir / "formal", "DitDahE1")
+        tasks.extend(
+            [
+                dict(
+                    work_dir=work_dir, rtl_dir=c_pmp4_min_dir, top="DitDahE1",
+                    tag="straddle_min_prove", mode="prove", depth=4,
+                    include_assume=False, top_only=True,
+                    keep_safety_labels={"DitDahE1_Formal_Safety.sv": STRADDLE_PROVE_BASE_LABELS},
+                ),
+                dict(
+                    work_dir=work_dir, rtl_dir=c_pmp4_full_dir, top="DitDahE1",
+                    tag="straddle_prefetch_prove", mode="prove", depth=4,
+                    include_assume=False, top_only=True,
+                    keep_safety_labels={
+                        "DitDahE1_Formal_Safety.sv": STRADDLE_PROVE_BASE_LABELS | {"mul_active_fetch_idle"}
+                    },
+                ),
+                dict(
+                    work_dir=work_dir, rtl_dir=c_pmp4_jtag_dir, top="DitDahE1",
+                    tag="straddle_jtag_prove", mode="prove", depth=4,
+                    include_assume=False, top_only=True,
+                    exclude_modules={"DitDahE1JtagDtm", "DitDahE1DebugModule"},
+                    mutated_files={"DitDahE1JtagDtm.sv": DTM_BBOX_SV},
+                    keep_safety_labels={
+                        "DitDahE1_Formal_Safety.sv": STRADDLE_PROVE_BASE_LABELS | {"dpc_aligned"}
+                    },
+                ),
+                dict(
+                    work_dir=work_dir, rtl_dir=c_pmp4_min_dir, top="DitDahE1",
+                    tag="straddle_min_cover", mode="cover", depth=args.core_depth,
+                    include_safety=False, include_cover=True,
+                ),
+                dict(
+                    work_dir=work_dir, rtl_dir=c_pmp4_min_dir, top="DitDahE1",
+                    tag="neg_straddle_addr", mode="bmc", depth=6, expect_pass=False,
+                    include_assume=False, top_only=True,
+                    keep_safety_labels={"DitDahE1_Formal_Safety.sv": STRADDLE_PROVE_BASE_LABELS},
+                    mutated_files=mutate_once(
+                        c_pmp4_min_dir / "DitDahE1.sv",
+                        r"assign instrAddr = stateStraddle \? [^;]+;",
+                        "assign instrAddr = pcFetchAddr;",
+                        regex=True,
+                    ),
+                ),
+            ]
+        )
+    elif args.suite == "core-minimal":
         minimal_dir = rtl_root / "minimal"
         build_times["minimal"] = build_core_profile(minimal_dir, ["--minimal", "--c"])
         declared["minimal"] = count_declared_properties(minimal_dir / "formal", "DitDahE1")
@@ -632,6 +732,12 @@ def main() -> int:
             declared["syntheke_routed"] = count_declared_properties(routed_dir / "formal", "DitDahE1SynthekeSoc")
             tasks.extend(
                 [
+                    dict(
+                        work_dir=work_dir, rtl_dir=profile_dirs["prefetch"], top="DitDahE1",
+                        tag="straddle_prefetch_prove", mode="prove", depth=4,
+                        include_assume=False, top_only=True,
+                        keep_safety_labels={"DitDahE1_Formal_Safety.sv": STRADDLE_PROVE_BASE_LABELS},
+                    ),
                     dict(
                         work_dir=work_dir, rtl_dir=jtag_dir, top="DitDahE1",
                         tag="core_jtag_bmc", mode="bmc", depth=args.core_depth,
