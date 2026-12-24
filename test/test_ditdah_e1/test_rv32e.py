@@ -8,9 +8,22 @@ from cocotb.triggers import ClockCycles, RisingEdge, with_timeout
 
 from test_ditdah_e1 import (
     CSR_MEPC, CSR_MIE, CSR_MISA, CSR_MSTATUS, CSR_MTVEC, assert_trace, b_type,
-    collect_trace, csrrs, csrrw, i_type, j_type, pack_words, r_type,
+    collect_trace, csrrs, csrrw, i_type, j_type, pack_words, r_type, s_type,
     start_core,
 )
+
+
+@cocotb.test()
+@cocotb.parametrize(bad_insn=[
+    i_type(0, 2, 0x2, 17, 0x03),
+    s_type(0, 17, 2, 0x2),
+])
+async def rv32e_reg_priority_over_misaligned_mem(dut, bad_insn):
+    words = [i_type(0x101, 0, 0, 2), bad_insn]
+    await start_core(dut, pack_words(words))
+    events = await with_timeout(collect_trace(dut, 2), 10, "us")
+    assert_trace(events[1], 4, bad_insn, trap=True, cause=3, next_pc=0)
+    assert (events[1]["mcause"], events[1]["mtval"]) == (2, bad_insn)
 
 
 @cocotb.test()
@@ -60,7 +73,7 @@ async def wfi_one_cycle_sync_reset_recovers_cleanly(dut):
     # Program reads mtvec/mstatus/mie at boot, then sets non-zero values and enters WFI.
     words = [
         csrrs(CSR_MTVEC, 0, 1),     # 0x00: x1 = mtvec (0 after reset)
-        csrrs(CSR_MSTATUS, 0, 2),   # 0x04: x2 = mstatus (0 after reset)
+        csrrs(CSR_MSTATUS, 0, 2),   # 0x04: x2 = mstatus (0x1800 after reset)
         csrrs(CSR_MIE, 0, 3),       # 0x08: x3 = mie (0 after reset)
         i_type(0x40, 0, 0, 4),      # 0x0c
         csrrw(CSR_MTVEC, 4, 0),     # 0x10: mtvec = 0x40
@@ -72,7 +85,7 @@ async def wfi_one_cycle_sync_reset_recovers_cleanly(dut):
     await start_core(dut, pack_words(words))
     boot_ev = await with_timeout(collect_trace(dut, len(words)), 10, "us")
     assert boot_ev[0]["rd_wdata"] == 0
-    assert boot_ev[1]["rd_wdata"] == 0
+    assert boot_ev[1]["rd_wdata"] == 0x1800
     assert boot_ev[2]["rd_wdata"] == 0
     assert boot_ev[6]["mstatus"] == 0x1808
     await ClockCycles(dut.clk, 4)
@@ -87,5 +100,5 @@ async def wfi_one_cycle_sync_reset_recovers_cleanly(dut):
 
     reboot_ev = await with_timeout(collect_trace(dut, 3), 10, "us")
     assert_trace(reboot_ev[0], 0x00, words[0], rd=1, rd_wdata=0)
-    assert_trace(reboot_ev[1], 0x04, words[1], rd=2, rd_wdata=0)
+    assert_trace(reboot_ev[1], 0x04, words[1], rd=2, rd_wdata=0x1800)
     assert_trace(reboot_ev[2], 0x08, words[2], rd=3, rd_wdata=0)

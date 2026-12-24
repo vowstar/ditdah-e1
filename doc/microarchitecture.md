@@ -167,7 +167,8 @@ CSR state:
   inputs.
 - `mtvec`, `mepc`, `mcause`, `mtval`, and `mscratch` are read/write machine
   CSRs.
-- ID CSRs and `misa` are read-only constants.
+- ID CSRs (`mvendorid`, `marchid`, `mimpid`, `mhartid`) are read-only;
+  `misa` and `mip` are MRW with hardwired fields (writes ignored).
 
 ## Optional Debug
 

@@ -96,25 +96,25 @@ trait DitDahE1Csr:
 
     data := 0.B(parameter.xlen)
     valid := false.B
-    readOnly := false.B
+    // Priv Spec v1.12 §2.1: only csr[11:10] == 2'b11 is read-only.
+    readOnly := addr.bits(11, 10) === 3.B(2)
     when(addr === CsrAddr.MSTATUS.B(12)) { valid := true.B; data := mstatus }
     val misa = if parameter.enableC then 0x40000014 else 0x40000010
-    when(addr === CsrAddr.MISA.B(12)) { valid := true.B; readOnly := true.B; data := misa.B(parameter.xlen) }
+    when(addr === CsrAddr.MISA.B(12)) { valid := true.B; data := misa.B(parameter.xlen) }
     when(addr === CsrAddr.MIE.B(12)) { valid := true.B; data := mie }
     when(addr === CsrAddr.MTVEC.B(12)) { valid := true.B; data := mtvec }
     when(addr === CsrAddr.MSCRATCH.B(12)) { valid := true.B; data := mscratch }
     when(addr === CsrAddr.MEPC.B(12)) { valid := true.B; data := mepc }
     when(addr === CsrAddr.MCAUSE.B(12)) { valid := true.B; data := mcause }
     when(addr === CsrAddr.MTVAL.B(12)) { valid := true.B; data := mtval }
-    when(addr === CsrAddr.MIP.B(12)) { valid := true.B; readOnly := true.B; data := mip }
-    when(addr === CsrAddr.MVENDORID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
-    when(addr === CsrAddr.MARCHID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
+    when(addr === CsrAddr.MIP.B(12)) { valid := true.B; data := mip }
+    when(addr === CsrAddr.MVENDORID.B(12)) { valid := true.B; data := 0.B(parameter.xlen) }
+    when(addr === CsrAddr.MARCHID.B(12)) { valid := true.B; data := 0.B(parameter.xlen) }
     when(addr === CsrAddr.MIMPID.B(12)) {
       valid := true.B
-      readOnly := true.B
       data := mimpidOpt.map(_.asBits).getOrElse(0.B(parameter.xlen))
     }
-    when(addr === CsrAddr.MHARTID.B(12)) { valid := true.B; readOnly := true.B; data := 0.B(parameter.xlen) }
+    when(addr === CsrAddr.MHARTID.B(12)) { valid := true.B; data := 0.B(parameter.xlen) }
     if parameter.pmpEntries > 0 then
       val (pmpData, pmpValid) = pmpCsrRead(addr, pmpStateOpt, parameter)
       when(pmpValid) { valid := true.B; data := pmpData }

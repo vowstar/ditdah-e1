@@ -1796,11 +1796,12 @@ async def zicsr_machine_csrs_read_write_and_immediate_ops(dut):
 
 @cocotb.test()
 async def zicsr_read_only_csr_write_traps(dut):
-    program = [csrrwi(CSR_MISA, 1, 1)]
+    program = [csrrwi(CSR_MVENDORID, 1, 1)]
 
     await start_core(dut, pack_words(program))
     traces = await with_timeout(collect_trace(dut, 1), 10, "us")
     assert_trace(traces[0], 0, program[0], trap=True, cause=1)
+    assert traces[0]["mcause"] == 2
 
 
 async def _expect_readonly_csrrw_traps(dut, csr):
@@ -1808,16 +1809,49 @@ async def _expect_readonly_csrrw_traps(dut, csr):
     await start_core(dut, pack_words(program))
     traces = await with_timeout(collect_trace(dut, 1), 10, "us")
     assert_trace(traces[0], 0, program[0], trap=True, cause=1)
+    assert traces[0]["mcause"] == 2
 
 
 @cocotb.test()
-async def zicsr_read_only_csr_csrrw_misa_traps(dut):
-    await _expect_readonly_csrrw_traps(dut, CSR_MISA)
+async def zicsr_mrw_misa_writes_ignored_no_trap(dut):
+    # misa (0x301) is MRW: writes to hardwired bits commit without trapping.
+    program = [
+        i_type(-1 & 0xFFF, 0, 0x0, 5),
+        csrrw(CSR_MISA, 0, 1),
+        csrrs(CSR_MISA, 5, 2),
+        csrrc(CSR_MISA, 5, 3),
+        csrrwi(CSR_MISA, 1, 4),
+        csrrsi(CSR_MISA, 1, 6),
+        csrrci(CSR_MISA, 1, 7),
+        csrrs(CSR_MISA, 0, 8),
+        EBREAK,
+    ]
+    await start_core(dut, pack_words(program))
+    traces = await with_timeout(collect_trace(dut, len(program)), 20, "us")
+    for idx, rd in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7), (7, 8)):
+        assert_trace(traces[idx], idx * 4, program[idx], rd=rd, rd_wdata=0x40000014)
+    assert_trace(traces[8], 32, EBREAK, trap=True, cause=2)
 
 
 @cocotb.test()
-async def zicsr_read_only_csr_csrrw_mip_traps(dut):
-    await _expect_readonly_csrrw_traps(dut, CSR_MIP)
+async def zicsr_mrw_mip_writes_ignored_no_trap(dut):
+    # mip (0x344) is MRW: writes commit without trapping and preserve pin state.
+    program = [
+        i_type(-1 & 0xFFF, 0, 0x0, 5),
+        csrrw(CSR_MIP, 5, 1),
+        csrrs(CSR_MIP, 5, 2),
+        csrrc(CSR_MIP, 5, 3),
+        csrrwi(CSR_MIP, 8, 4),
+        csrrsi(CSR_MIP, 8, 6),
+        csrrci(CSR_MIP, 8, 7),
+        csrrs(CSR_MIP, 0, 8),
+        EBREAK,
+    ]
+    await start_core(dut, pack_words(program))
+    traces = await with_timeout(collect_trace(dut, len(program)), 20, "us")
+    for idx, rd in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7), (7, 8)):
+        assert_trace(traces[idx], idx * 4, program[idx], rd=rd, rd_wdata=0)
+    assert_trace(traces[8], 32, EBREAK, trap=True, cause=2)
 
 
 @cocotb.test()
@@ -1846,13 +1880,14 @@ async def zicsr_read_only_csr_csrrs_nonzero_rs1_traps(dut):
     # runtime value of rs1 is zero. Verifies the fix to csrWriteEnable using
     # rs1Index instead of the runtime operand.
     program = [
-        i_type(0, 0, 0x0, 5),     # addi x5, x0, 0  (set rs5 = 0 at runtime)
-        csrrs(CSR_MISA, 5, 1),    # CSRRS x1, misa, x5  (rs5=0 but rs1 != x0)
+        i_type(0, 0, 0x0, 5),         # addi x5, x0, 0  (set rs5 = 0 at runtime)
+        csrrs(CSR_MVENDORID, 5, 1),   # CSRRS x1, mvendorid, x5  (rs5=0 but rs1 != x0)
     ]
     await start_core(dut, pack_words(program))
     traces = await with_timeout(collect_trace(dut, 2), 10, "us")
     assert_trace(traces[0], 0, program[0], rd=5, rd_wdata=0)
     assert_trace(traces[1], 4, program[1], trap=True, cause=1)
+    assert traces[1]["mcause"] == 2
 
 
 @cocotb.test()
@@ -1959,6 +1994,17 @@ async def zicsr_mtvec_and_mepc_mask_low_bits(dut):
     assert_trace(traces[2], 8, program[2], rd=2, rd_wdata=0x40)
     assert_trace(traces[5], 20, program[5], rd=4, rd_wdata=0x14)
     assert_trace(traces[6], 24, program[6], trap=True, cause=2)
+
+
+@cocotb.test()
+async def zicsr_mstatus_reset_mpp_is_m_mode(dut):
+    # M-only hart resets mstatus.MPP to 2'b11 (0x1800) before any CSR write.
+    program = [csrrs(CSR_MSTATUS, 0, 1), EBREAK]
+    await start_core(dut, pack_words(program))
+    traces = await with_timeout(collect_trace(dut, len(program)), 10, "us")
+    assert_trace(traces[0], 0, program[0], rd=1, rd_wdata=MSTATUS_MPP)
+    assert traces[0]["mstatus"] == MSTATUS_MPP
+    assert_trace(traces[1], 4, EBREAK, trap=True, cause=2)
 
 
 @cocotb.test()
@@ -2563,6 +2609,33 @@ async def axi_store_non_okay_response_takes_recoverable_access_fault(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(bad_insn=[
+    i_type(0, 2, 0x2, 17, 0x03),   # lw x17, 0(x2)
+    s_type(0, 17, 2, 0x2),         # sw x17, 0(x2)
+    i_type(1, 17, 0x2, 1, 0x03),   # lw x1, 1(x17)
+])
+async def rv32e_reserved_reg_beats_misaligned_load_and_store(dut, bad_insn):
+    # Illegal RV32E register (x16..x31) takes priority over misaligned load/store.
+    program = [
+        i_type(0x101, 0, 0x0, 2),
+        bad_insn,
+    ]
+    axi_events = []
+    _, monitor = await start_core(dut, pack_words(program), axi_events=axi_events)
+    traces = await with_timeout(collect_trace(dut, 2), 10, "us")
+    monitor.cancel()
+
+    assert_trace(traces[0], 0, program[0], rd=2, rd_wdata=0x101)
+    assert_trace(traces[1], 4, bad_insn, trap=True, cause=3)
+    assert (traces[1]["mcause"], traces[1]["mtval"]) == (2, bad_insn)
+    data_events = [
+        event for event in axi_events
+        if event["kind"] not in ("read_addr", "read_data") or not (event["prot"] & 0x4)
+    ]
+    assert data_events == []
+
+
+@cocotb.test()
 async def rv32e_misaligned_load_traps_without_data_axi(dut):
     program = [i_type(1, 0, 0x1, 1, 0x03)]
     axi_events = []
@@ -2572,6 +2645,7 @@ async def rv32e_misaligned_load_traps_without_data_axi(dut):
     monitor.cancel()
 
     assert_trace(traces[0], 0, program[0], trap=True, cause=5)
+    assert (traces[0]["mcause"], traces[0]["mtval"]) == (4, 1)
     data_events = [
         event for event in axi_events
         if event["kind"] not in ("read_addr", "read_data") or not (event["prot"] & 0x4)
@@ -2591,6 +2665,7 @@ async def rv32e_misaligned_store_traps_without_data_axi(dut):
     monitor.cancel()
 
     assert_trace(traces[0], 0, program[0], trap=True, cause=6)
+    assert (traces[0]["mcause"], traces[0]["mtval"]) == (6, 1)
     data_events = [
         event for event in axi_events
         if event["kind"] not in ("read_addr", "read_data") or not (event["prot"] & 0x4)

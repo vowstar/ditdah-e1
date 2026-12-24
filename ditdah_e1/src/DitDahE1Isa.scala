@@ -53,6 +53,7 @@ object CsrBits:
   val MSTATUS_MPIE: Int = 7
   val MSTATUS_MPP_LOW: Int = 11
   val MSTATUS_MPP_HIGH: Int = 12
+  val MSTATUS_RESET: Int = 0x1800
   val IRQ_SOFTWARE: Int = 3
   val IRQ_TIMER:    Int = 7
   val IRQ_EXTERNAL: Int = 11

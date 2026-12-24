@@ -22,7 +22,8 @@ CSR_MARCHID = 0xF12
 CSR_MIMPID = 0xF13
 CSR_MHARTID = 0xF14
 CSR_WRITABLE = {CSR_MSTATUS, CSR_MIE, CSR_MTVEC, CSR_MSCRATCH, CSR_MEPC, CSR_MCAUSE, CSR_MTVAL}
-CSR_READ_ONLY = {CSR_MISA, CSR_MIP, CSR_MVENDORID, CSR_MARCHID, CSR_MIMPID, CSR_MHARTID}
+CSR_HARDWIRED_MRW = {CSR_MISA, CSR_MIP}
+CSR_READ_ONLY = {CSR_MVENDORID, CSR_MARCHID, CSR_MIMPID, CSR_MHARTID}
 MSTATUS_MIE = 1 << 3
 MSTATUS_MPIE = 1 << 7
 MSTATUS_MPP = 3 << 11
@@ -144,7 +145,7 @@ class RV32ECModel:
     halted: bool = False
     sleeping: bool = False
     trace: list[dict] = field(default_factory=list)
-    csrs: dict[int, int] = field(default_factory=dict)
+    csrs: dict[int, int] = field(default_factory=lambda: {CSR_MSTATUS: MSTATUS_MPP})
     enable_c: bool = True
     enable_zifencei: bool = False
     enable_zmmul: bool = False
@@ -197,15 +198,18 @@ class RV32ECModel:
         if addr in (CSR_MIP, CSR_MVENDORID, CSR_MARCHID, CSR_MIMPID, CSR_MHARTID):
             return 0
         if addr in CSR_WRITABLE:
-            return self.csrs.get(addr, 0)
+            default = MSTATUS_MPP if addr == CSR_MSTATUS else 0
+            return self.csrs.get(addr, default)
         raise Trap("illegal_instruction")
 
     def write_csr(self, addr, value):
         value = u32(value)
         if addr in CSR_READ_ONLY:
             raise Trap("illegal_instruction")
+        if addr in CSR_HARDWIRED_MRW:
+            return
         if addr == CSR_MSTATUS:
-            self.csrs[addr] = value & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_MPP)
+            self.csrs[addr] = (value & (MSTATUS_MIE | MSTATUS_MPIE)) | MSTATUS_MPP
         elif addr == CSR_MIE:
             self.csrs[addr] = value & ((1 << 3) | (1 << 7) | (1 << 11))
         elif addr == CSR_MTVEC:
@@ -704,7 +708,7 @@ class RV32ECModel:
             csr_old = self.read_csr(csr_addr)
             csr_imm = bool(funct3 & 0x4)
             operand = rs1 if csr_imm else self.read_reg(rs1)
-            csr_write = funct3 in (0x1, 0x5) or (funct3 in (0x2, 0x3, 0x6, 0x7) and operand != 0)
+            csr_write = funct3 in (0x1, 0x5) or (funct3 in (0x2, 0x3, 0x6, 0x7) and rs1 != 0)
 
             if funct3 in (0x1, 0x5):
                 csr_new = operand

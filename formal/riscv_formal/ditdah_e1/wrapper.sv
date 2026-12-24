@@ -466,7 +466,7 @@ module rvfi_wrapper (
             assert (trace_mstatus[10:8]  == 3'd0);
             assert (trace_mstatus[6:4]   == 3'd0);
             assert (trace_mstatus[2:0]   == 3'd0);
-            assert (trace_mstatus[12:11] == 2'b00 || trace_mstatus[12:11] == 2'b11);
+            assert (trace_mstatus[12:11] == 2'b11);
             if (trace_csr_rmask != 32'd0) begin
                 if (trace_csr_addr == 12'h304)
                     assert ((trace_csr_rdata & ~32'h0000_0888) == 32'd0); // mie mask
@@ -488,8 +488,8 @@ module rvfi_wrapper (
     wire ro_is_csr_insn   = (ro_opcode == 7'h73) && (ro_funct3 != 3'd0) && (ro_funct3 != 3'd4);
     wire ro_is_write_attempt = ro_is_csr_insn &&
                                ((ro_funct3 == 3'd1) || (ro_funct3 == 3'd5) || (ro_field != 5'd0));
-    wire ro_is_readonly_csr =
-        ro_csr == 12'h301 || ro_csr == 12'h344 || ro_csr[11:10] == 2'b11;
+    wire ro_is_readonly_csr = ro_csr[11:10] == 2'b11;
+    wire ro_is_const_mrw_csr = (ro_csr == 12'h301) || (ro_csr == 12'h344);
     wire ro_registers_legal = rvfi_insn[11:7] < 5'd16 &&
                               (ro_funct3[2] || ro_field < 5'd16);
     wire ro_is_implemented_addr =
@@ -504,8 +504,8 @@ module rvfi_wrapper (
                 assert (rvfi_trap[0]);
             if (ro_is_write_attempt && ro_is_readonly_csr)
                 assert (rvfi_trap[0]);
-            if (ro_is_implemented_addr && ro_is_readonly_csr &&
-                    !ro_is_write_attempt && ro_registers_legal) begin
+            if (ro_is_implemented_addr && ro_registers_legal &&
+                    ((ro_is_readonly_csr && !ro_is_write_attempt) || ro_is_const_mrw_csr)) begin
                 assert (!rvfi_trap[0]);
                 assert (trace_csr_addr == ro_csr);
                 assert (trace_csr_rmask == 32'hffff_ffff);

@@ -395,11 +395,51 @@ def test_zicsr_machine_csrs_and_wfi_model_behavior():
 
 
 def test_zicsr_read_only_write_traps_in_model():
-    model = run_program([csrrwi(0x301, 1, 1)], max_steps=1)
+    for csr_addr in (0xF11, 0xF12, 0xF13, 0xF14):
+        model = run_program([csrrwi(csr_addr, 1, 1)], max_steps=1)
+        assert model.halted is True
+        assert model.trace[0]["trap"] is True
+        assert model.trace[0]["trap_cause"] == "illegal_instruction"
 
-    assert model.halted is True
-    assert model.trace[0]["trap"] is True
-    assert model.trace[0]["trap_cause"] == "illegal_instruction"
+
+def test_zicsr_mstatus_reset_mpp_is_m_mode_in_model():
+    model = run_program(
+        [
+            csrrs(0x300, 0, 1),
+            csrrw(0x300, 0, 0),
+            csrrs(0x300, 0, 2),
+            0x00100073,
+        ],
+        max_steps=4,
+    )
+
+    assert model.regs[1] == 0x1800
+    assert model.regs[2] == 0x1800
+    assert model.trace[0]["trap"] is False
+    assert model.trace[1]["trap"] is False
+
+
+def test_zicsr_mrw_misa_mip_writes_ignored_in_model():
+    model = run_program(
+        [
+            csrrw(0x301, 0, 1),
+            csrrwi(0x301, 1, 2),
+            csrrw(0x344, 0, 3),
+            csrrsi(0x344, 8, 4),
+            csrrs(0x301, 0, 5),
+            csrrs(0x344, 0, 6),
+            0x00100073,
+        ],
+        max_steps=8,
+    )
+
+    assert all(entry["trap"] is False for entry in model.trace[:-1])
+    assert model.regs[1] == 0x40000014
+    assert model.regs[2] == 0x40000014
+    assert model.regs[5] == 0x40000014
+    assert model.regs[3] == 0
+    assert model.regs[4] == 0
+    assert model.regs[6] == 0
 
 
 def test_compressed_ci_cr_and_ca_integer_ops():

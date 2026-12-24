@@ -255,9 +255,9 @@ object DitDahE1Formal:
         val traceRs2AddrReg = RegInit(0.U(5))
         val traceTrapReg = RegInit(false.B)
         val traceTrapCauseReg = RegInit(0.U(4))
-        val tracePreTrapMstatusReg = RegInit(0.U(xlen))
-        val tracePostCommitMstatusReg = RegInit(0.U(xlen))
-        val traceIrqPreTrapMstatusReg = RegInit(0.U(xlen))
+        val tracePreTrapMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(xlen))
+        val tracePostCommitMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(xlen))
+        val traceIrqPreTrapMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(xlen))
         val traceIrqPendingMaskReg = RegInit(0.U(xlen))
         val memTraceRs1AddrReg = RegInit(0.U(5))
         val memTraceRs2AddrReg = RegInit(0.U(5))
@@ -746,13 +746,28 @@ object DitDahE1Sva:
       )
 
       DitDahE1Formal.assertActive(
+        (core.csrMstatus & mstatusReserved) === zero,
+        "mstatus_reserved_zero_always"
+      )
+      DitDahE1Formal.assertActive(
+        core.csrMstatus.bits(CsrBits.MSTATUS_MPP_HIGH, CsrBits.MSTATUS_MPP_LOW) === 3.B(2),
+        "mstatus_mpp_always_m_mode"
+      )
+      DitDahE1Formal.assertActive(
         !trace.valid | ((trace.mstatus.asBits & mstatusReserved) === zero),
         "mstatus_reserved_zero"
       )
       DitDahE1Formal.assertActive(
-        !trace.valid | ((trace.mstatus.asBits.bits(12, 11) === 0.B(2)) |
-          (trace.mstatus.asBits.bits(12, 11) === 3.B(2))),
+        !trace.valid | (trace.mstatus.asBits.bits(12, 11) === 3.B(2)),
         "mstatus_mpp_legal"
+      )
+      val rv32eRegTrap = trapEntry & (trace.trapCause === TrapCause.RV32E_REGISTER.U(4))
+      DitDahE1Formal.assertActive(
+        !rv32eRegTrap | (
+          (trace.mcause === StandardCause.ILLEGAL_INSTRUCTION.U(xlen)) &
+            (trace.mtval === trace.instr)
+        ),
+        "rv32e_reg_trap_priority_and_mtval"
       )
 
       // Fast 2-cycle WFI IRQ wake bound (core wakes on the immediate next cycle).

@@ -506,7 +506,7 @@ trait DitDahE1DebugHart:
       memStoreDataReg := 0.B(parameter.xlen)
       memStoreBeReg := 0.U(4)
       irqCauseReg := 0.B(parameter.xlen)
-      csrMstatus := 0.B(parameter.xlen)
+      csrMstatus := CsrBits.MSTATUS_RESET.B(parameter.xlen)
       csrMie := 0.B(parameter.xlen)
       csrMtvec := 0.U(parameter.xlen)
       csrMscratch := 0.B(parameter.xlen)

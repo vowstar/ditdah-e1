@@ -475,6 +475,7 @@ async def test_jtag_debug_flow(dut):
     await dtm.write(DM_CONTROL, DM_ACTIVE)
     await wait_status(dtm, STATUS_ALL_HAVE_RESET | STATUS_ALL_HALTED)
     assert await abstract_read_register(dtm, CSR_DPC) == 0
+    assert await abstract_read_register(dtm, CSR_MSTATUS) == 0x1800
 
 
 @cocotb.test()

@@ -85,6 +85,111 @@ object DitDahE1Module
   ): Node[Bits] =
     (0 until 32).map(i => v.bits(i, i)).reduce(_ ## _)
 
+  private def connectTrapCauseAndValue(
+      parameter: DitDahE1Parameter,
+      execKnown: Referable[Bool],
+      csrIllegal: Referable[Bool],
+      regAccessIllegal: Referable[Bool],
+      targetMisaligned: Referable[Bool],
+      loadMisaligned: Referable[Bool],
+      storeMisaligned: Referable[Bool],
+      loadPmpFault: Referable[Bool],
+      storePmpFault: Referable[Bool],
+      isEcall: Referable[Bool],
+      isEbreak: Referable[Bool],
+      isJal: Referable[Bool],
+      isBranch: Referable[Bool],
+      isJalr: Referable[Bool],
+      immJ: Referable[UInt],
+      immB: Referable[UInt],
+      memAddrLow2: Referable[Bits],
+      commitInstr: Referable[Bits],
+      pcTarget: Referable[UInt],
+      jalrTarget: Referable[UInt],
+      memAddr: Referable[UInt],
+      execTrapCause: Wire[UInt],
+      standardTrapCause: Wire[Bits],
+      standardTrapValue: Wire[UInt]
+  )(
+      using Arena,
+      Context,
+      Block,
+      sourcecode.File,
+      sourcecode.Line,
+      sourcecode.Name.Machine,
+      InstanceContext
+  ): Unit =
+    execTrapCause := TrapCause.NONE.U(4)
+    when(!execKnown | csrIllegal) {
+      execTrapCause := TrapCause.ILLEGAL.U(4)
+    }
+    when(regAccessIllegal) {
+      execTrapCause := TrapCause.RV32E_REGISTER.U(4)
+    }
+    when(targetMisaligned) {
+      execTrapCause := TrapCause.INSTRUCTION_MISALIGN.U(4)
+    }
+    when(loadMisaligned) {
+      execTrapCause := TrapCause.LOAD_MISALIGN.U(4)
+    }
+    when(storeMisaligned) {
+      execTrapCause := TrapCause.STORE_MISALIGN.U(4)
+    }
+    when(loadPmpFault) {
+      execTrapCause := TrapCause.PMP_LOAD_FAULT.U(4)
+    }
+    when(storePmpFault) {
+      execTrapCause := TrapCause.PMP_STORE_FAULT.U(4)
+    }
+    when(isEcall) {
+      execTrapCause := TrapCause.ECALL.U(4)
+    }
+    when(isEbreak) {
+      execTrapCause := TrapCause.EBREAK.U(4)
+    }
+
+    standardTrapCause := StandardCause.ILLEGAL_INSTRUCTION.B(parameter.xlen)
+    when(targetMisaligned) {
+      standardTrapCause := StandardCause.INSTRUCTION_MISALIGNED.B(parameter.xlen)
+    }
+    when(loadMisaligned) {
+      standardTrapCause := StandardCause.LOAD_MISALIGNED.B(parameter.xlen)
+    }
+    when(storeMisaligned) {
+      standardTrapCause := StandardCause.STORE_MISALIGNED.B(parameter.xlen)
+    }
+    when(loadPmpFault) {
+      standardTrapCause := StandardCause.LOAD_ACCESS_FAULT.B(parameter.xlen)
+    }
+    when(storePmpFault) {
+      standardTrapCause := StandardCause.STORE_ACCESS_FAULT.B(parameter.xlen)
+    }
+    when(isEcall) {
+      standardTrapCause := StandardCause.ECALL_M.B(parameter.xlen)
+    }
+    when(isEbreak) {
+      standardTrapCause := StandardCause.BREAKPOINT.B(parameter.xlen)
+    }
+
+    standardTrapValue := 0.U(parameter.xlen)
+    when(!execKnown | csrIllegal | regAccessIllegal) {
+      standardTrapValue := commitInstr.asUInt
+      if !parameter.enableC then
+        when(commitInstr.bits(1, 0) =/= 3.B(2)) {
+          standardTrapValue := (0.B(16) ## commitInstr.bits(15, 0)).asUInt
+        }
+    }
+    if !parameter.enableC then
+      when((isJal & immJ.asBits.bit(1) | isBranch & immB.asBits.bit(1)) & !regAccessIllegal) {
+        standardTrapValue := pcTarget
+      }
+      when(isJalr & memAddrLow2.bit(1) & !regAccessIllegal) {
+        standardTrapValue := jalrTarget
+      }
+    when(loadMisaligned | storeMisaligned | loadPmpFault | storePmpFault) {
+      standardTrapValue := memAddr
+    }
+
   private def connectCsrUpdates(
       parameter: DitDahE1Parameter,
       stateSleep: Referable[Bool],
@@ -647,7 +752,7 @@ object DitDahE1Module
     val memStoreDataReg  = Reg(Bits(parameter.xlen))
     val memStoreBeReg    = Reg(UInt(4))
     val irqCauseReg      = RegInit(0.B(parameter.xlen))
-    val csrMstatus       = RegInit(0.B(parameter.xlen))
+    val csrMstatus       = RegInit(CsrBits.MSTATUS_RESET.B(parameter.xlen))
     val csrMie           = RegInit(0.B(parameter.xlen))
     val csrMtvec         = RegInit(0.U(parameter.xlen))
     val csrMscratch      = RegInit(0.B(parameter.xlen))
@@ -1353,20 +1458,21 @@ object DitDahE1Module
     rdIllegal  := rdIndex.bit(4)
     rs1Illegal := rs1Index.bit(4)
     rs2Illegal := rs2Index.bit(4)
-    loadMisaligned := isLoad & (
-      (((funct3 === 1.B(3)) | (funct3 === 5.B(3))) & memAddrLow2.bit(0)) |
-      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
-    )
-    storeMisaligned := isStore & (
-      ((funct3 === 1.B(3)) & memAddrLow2.bit(0)) |
-      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
-    )
     execUsesRd  := isLui | isAuipc | isJal | isJalr | isLoad | isAluImm | isAluReg | isShiftAdd | isMultiply | isCsr
     execUsesRs1 := isJalr | isBranch | isLoad | isStore | isAluImm | isAluReg | isShiftAdd | isMultiply | csrUsesRs1
     execUsesRs2 := isBranch | isStore | isAluReg | isShiftAdd | isMultiply
     execKnown   := isLui | isAuipc | isJal | isJalr | isBranch | isLoad | isStore | isAluImm | isAluReg | isShiftAdd | isMultiply | isFence | isEcall | isEbreak | isWfi | isMret | isCsr | isCNop
 
     val regAccessIllegal = (execUsesRd & rdIllegal) | (execUsesRs1 & rs1Illegal) | (execUsesRs2 & rs2Illegal)
+    // Priv Spec v1.12 synchronous exception priority: illegal instruction > load/store misaligned.
+    loadMisaligned := isLoad & !regAccessIllegal & (
+      (((funct3 === 1.B(3)) | (funct3 === 5.B(3))) & memAddrLow2.bit(0)) |
+      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
+    )
+    storeMisaligned := isStore & !regAccessIllegal & (
+      ((funct3 === 1.B(3)) & memAddrLow2.bit(0)) |
+      ((funct3 === 2.B(3)) & (memAddrLow2 =/= 0.B(2)))
+    )
     val dataPmpDeny = pmpCheckDeny(memAddr, isExec = false, isWrite = isStore, pmpStateOpt, parameter)
     val loadPmpFault = isLoad & !regAccessIllegal & !loadMisaligned & dataPmpDeny
     val storePmpFault = isStore & !regAccessIllegal & !storeMisaligned & dataPmpDeny
@@ -1386,75 +1492,32 @@ object DitDahE1Module
         storePmpFault |
         isEcall |
         (isEbreak & !debugDcsr.get.asBits.bit(15))
-    execTrapCause := TrapCause.NONE.U(4)
-    when(!execKnown | csrIllegal) {
-      execTrapCause := TrapCause.ILLEGAL.U(4)
-    }
-    when(regAccessIllegal) {
-      execTrapCause := TrapCause.RV32E_REGISTER.U(4)
-    }
-    when(targetMisaligned) {
-      execTrapCause := TrapCause.INSTRUCTION_MISALIGN.U(4)
-    }
-    when(loadMisaligned) {
-      execTrapCause := TrapCause.LOAD_MISALIGN.U(4)
-    }
-    when(storeMisaligned) {
-      execTrapCause := TrapCause.STORE_MISALIGN.U(4)
-    }
-    when(loadPmpFault) {
-      execTrapCause := TrapCause.PMP_LOAD_FAULT.U(4)
-    }
-    when(storePmpFault) {
-      execTrapCause := TrapCause.PMP_STORE_FAULT.U(4)
-    }
-    when(isEcall) {
-      execTrapCause := TrapCause.ECALL.U(4)
-    }
-    when(isEbreak) {
-      execTrapCause := TrapCause.EBREAK.U(4)
-    }
-
-    standardTrapCause := StandardCause.ILLEGAL_INSTRUCTION.B(parameter.xlen)
-    when(targetMisaligned) {
-      standardTrapCause := StandardCause.INSTRUCTION_MISALIGNED.B(parameter.xlen)
-    }
-    when(loadMisaligned) {
-      standardTrapCause := StandardCause.LOAD_MISALIGNED.B(parameter.xlen)
-    }
-    when(storeMisaligned) {
-      standardTrapCause := StandardCause.STORE_MISALIGNED.B(parameter.xlen)
-    }
-    when(loadPmpFault) {
-      standardTrapCause := StandardCause.LOAD_ACCESS_FAULT.B(parameter.xlen)
-    }
-    when(storePmpFault) {
-      standardTrapCause := StandardCause.STORE_ACCESS_FAULT.B(parameter.xlen)
-    }
-    when(isEcall) {
-      standardTrapCause := StandardCause.ECALL_M.B(parameter.xlen)
-    }
-    when(isEbreak) {
-      standardTrapCause := StandardCause.BREAKPOINT.B(parameter.xlen)
-    }
-    standardTrapValue := 0.U(parameter.xlen)
-    when(!execKnown | csrIllegal) {
-      standardTrapValue := commitInstr.asUInt
-      if !parameter.enableC then
-        when(commitInstr.bits(1, 0) =/= 3.B(2)) {
-          standardTrapValue := (0.B(16) ## commitInstr.bits(15, 0)).asUInt
-        }
-    }
-    if !parameter.enableC then
-      when((isJal & immJ.asBits.bit(1) | isBranch & immB.asBits.bit(1)) & !regAccessIllegal) {
-        standardTrapValue := pcTarget
-      }
-      when(isJalr & memAddrLow2.bit(1) & !regAccessIllegal) {
-        standardTrapValue := jalrTarget
-      }
-    when(loadMisaligned | storeMisaligned | loadPmpFault | storePmpFault) {
-      standardTrapValue := memAddr
-    }
+    connectTrapCauseAndValue(
+      parameter,
+      execKnown,
+      csrIllegal,
+      regAccessIllegal,
+      targetMisaligned,
+      loadMisaligned,
+      storeMisaligned,
+      loadPmpFault,
+      storePmpFault,
+      isEcall,
+      isEbreak,
+      isJal,
+      isBranch,
+      isJalr,
+      immJ,
+      immB,
+      memAddrLow2,
+      commitInstr,
+      pcTarget,
+      jalrTarget,
+      memAddr,
+      execTrapCause,
+      standardTrapCause,
+      standardTrapValue
+    )
 
     execWdata := 0.U(parameter.xlen)
     when(isLui) {
@@ -1978,9 +2041,9 @@ object DitDahE1Module
       val traceCsrWdataReg   = RegInit(0.U(parameter.xlen))
       val traceTrapReg       = RegInit(false.B)
       val traceTrapCauseReg  = RegInit(0.U(4))
-      val tracePreTrapMstatusReg = RegInit(0.U(parameter.xlen))
-      val tracePostCommitMstatusReg = RegInit(0.U(parameter.xlen))
-      val traceIrqPreTrapMstatusReg = RegInit(0.U(parameter.xlen))
+      val tracePreTrapMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(parameter.xlen))
+      val tracePostCommitMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(parameter.xlen))
+      val traceIrqPreTrapMstatusReg = RegInit(CsrBits.MSTATUS_RESET.U(parameter.xlen))
       val traceIrqPendingMaskReg = RegInit(0.U(parameter.xlen))
       val memTraceRs1AddrReg  = RegInit(0.U(5))
       val memTraceRs1RdataReg = RegInit(0.U(parameter.xlen))
