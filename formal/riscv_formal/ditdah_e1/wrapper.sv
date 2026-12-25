@@ -182,7 +182,6 @@ module rvfi_wrapper (
         trace_len == 3'd0 &&
         trace_instr == 32'd0;
     reg        rvfi_intr_pending = 1'b0;
-    reg [31:0] rvfi_intr_target_q = 32'd0;
     wire       rvfi_visible_valid = trace_valid && !trace_interrupt_event;
     wire       rvfi_intr_now = rvfi_visible_valid && rvfi_intr_pending;
 `else
@@ -344,11 +343,6 @@ module rvfi_wrapper (
         if (!reset) begin
             assume(!(axi_r_valid && !read_outstanding && !ar_fire));
             assume(!(axi_b_valid && !write_resp_pending && !(write_aw_seen && write_w_seen)));
-`ifdef DITDAH_E1_RVFI_STANDARD_INTR
-            if (rvfi_intr_now) begin
-                assert(rvfi_pc_rdata == rvfi_intr_target_q);
-            end
-`endif
         end
     end
 
@@ -369,7 +363,6 @@ module rvfi_wrapper (
 `endif
 `ifdef DITDAH_E1_RVFI_STANDARD_INTR
             rvfi_intr_pending <= 1'b0;
-            rvfi_intr_target_q <= 32'd0;
 `endif
         end else begin
             if (rvfi_visible_valid) begin
@@ -378,7 +371,6 @@ module rvfi_wrapper (
 `ifdef DITDAH_E1_RVFI_STANDARD_INTR
             if (trace_interrupt_event) begin
                 rvfi_intr_pending <= 1'b1;
-                rvfi_intr_target_q <= trace_next_pc;
             end else if (rvfi_visible_valid) begin
                 rvfi_intr_pending <= 1'b0;
             end
@@ -420,137 +412,4 @@ module rvfi_wrapper (
             end
         end
     end
-
-`ifdef DITDAH_E1_RVFI_TRAP_CSR_CHECK
-    // M-mode trap entry and return CSR transitions.
-    wire is_mret_retire = trace_valid && !trace_trap && (trace_instr == 32'h30200073);
-    wire is_trap_entry  = trace_valid && trace_trap;
-    wire is_interrupt_entry = is_trap_entry && trace_mcause[31];
-
-    always @(posedge clock) begin
-        if (!reset) begin
-            if (is_trap_entry) begin
-                assert (trace_mstatus[3] == 1'b0);
-                assert (trace_mstatus[7] == trace_mstatus_pre_trap[3]);
-                assert (trace_mstatus[12:11] == 2'b11);
-                assert (trace_mepc == trace_pc);
-                assert (trace_next_pc == trace_mtvec);
-            end
-            if (is_mret_retire) begin
-                assert (trace_mstatus_post_commit[3] == trace_mstatus_pre_trap[7]);
-                assert (trace_mstatus_post_commit[7] == 1'b1);
-                assert (trace_mstatus_post_commit[12:11] == 2'b11);
-                assert (trace_next_pc == trace_mepc);
-            end
-            assert (trace_mip[3]  == msip_lines);
-            assert (trace_mip[7]  == mtip_lines);
-            assert (trace_mip[11] == meip_lines);
-            assert ((trace_mip & ~32'h0000_0888) == 32'd0);
-            if (is_interrupt_entry) begin
-                assert (trace_mtval == 32'd0);
-                assert ((trace_irq_pending_mask & ~32'h0000_0888) == 32'd0);
-                assert ((trace_irq_pending_mask & 32'h0000_0888) != 32'd0);
-                assert ((trace_irq_pending_mask & ~trace_mie) == 32'd0);
-                if (trace_irq_pending_mask[11])
-                    assert (trace_mcause == 32'h8000_000b);
-                else if (trace_irq_pending_mask[3])
-                    assert (trace_mcause == 32'h8000_0003);
-                else begin
-                    assert (trace_irq_pending_mask[7]);
-                    assert (trace_mcause == 32'h8000_0007);
-                end
-            end
-        end
-    end
-`endif
-
-`ifdef DITDAH_E1_RVFI_CSR_WARL_CHECK
-    // WARL per-field legalization for the writable M-mode CSRs.
-    always @(posedge clock) begin
-        if (!reset && trace_valid) begin
-            assert (trace_mstatus[31:13] == 19'd0);
-            assert (trace_mstatus[10:8]  == 3'd0);
-            assert (trace_mstatus[6:4]   == 3'd0);
-            assert (trace_mstatus[2:0]   == 3'd0);
-            assert (trace_mstatus[12:11] == 2'b11);
-            if (trace_csr_rmask != 32'd0) begin
-                if (trace_csr_addr == 12'h304)
-                    assert ((trace_csr_rdata & ~32'h0000_0888) == 32'd0); // mie mask
-                if (trace_csr_addr == 12'h305)
-                    assert (trace_csr_rdata[1:0] == 2'b00);                // mtvec MODE
-                if (trace_csr_addr == 12'h341)
-                    assert (trace_csr_rdata[0] == 1'b0);                   // mepc align
-            end
-        end
-    end
-`endif
-
-`ifdef DITDAH_E1_RVFI_CSR_READONLY_CHECK
-    // Implemented-address and read-only CSR access rules.
-    wire [6:0] ro_opcode  = rvfi_insn[6:0];
-    wire [2:0] ro_funct3  = rvfi_insn[14:12];
-    wire [11:0] ro_csr    = rvfi_insn[31:20];
-    wire [4:0] ro_field   = rvfi_insn[19:15];
-    wire ro_is_csr_insn   = (ro_opcode == 7'h73) && (ro_funct3 != 3'd0) && (ro_funct3 != 3'd4);
-    wire ro_is_write_attempt = ro_is_csr_insn &&
-                               ((ro_funct3 == 3'd1) || (ro_funct3 == 3'd5) || (ro_field != 5'd0));
-    wire ro_is_readonly_csr = ro_csr[11:10] == 2'b11;
-    wire ro_is_const_mrw_csr = (ro_csr == 12'h301) || (ro_csr == 12'h310) || (ro_csr == 12'h344);
-    wire ro_registers_legal = rvfi_insn[11:7] < 5'd16 &&
-                              (ro_funct3[2] || ro_field < 5'd16);
-    wire ro_is_implemented_addr =
-        ro_csr == 12'h300 || ro_csr == 12'h301 || ro_csr == 12'h304 ||
-        ro_csr == 12'h305 || ro_csr == 12'h310 || ro_csr == 12'h340 ||
-        ro_csr == 12'h341 || ro_csr == 12'h342 || ro_csr == 12'h343 ||
-        ro_csr == 12'h344 || ro_csr == 12'hf11 || ro_csr == 12'hf12 ||
-        ro_csr == 12'hf13 || ro_csr == 12'hf14;
-    always @(posedge clock) begin
-        if (!reset && trace_valid && ro_is_csr_insn) begin
-            if (!ro_is_implemented_addr)
-                assert (rvfi_trap[0]);
-            if (ro_is_write_attempt && ro_is_readonly_csr)
-                assert (rvfi_trap[0]);
-            if (ro_is_implemented_addr && ro_registers_legal &&
-                    ((ro_is_readonly_csr && !ro_is_write_attempt) || ro_is_const_mrw_csr)) begin
-                assert (!rvfi_trap[0]);
-                assert (trace_csr_addr == ro_csr);
-                assert (trace_csr_rmask == 32'hffff_ffff);
-                if (rvfi_insn[11:7] != 5'd0) begin
-                    assert (rvfi_rd_addr == rvfi_insn[11:7]);
-                    assert (rvfi_rd_wdata == trace_csr_rdata);
-                end
-                if (ro_csr == 12'h301)
-                    assert (trace_csr_rdata == 32'h4000_0014);
-                if (ro_csr == 12'h310)
-                    assert (trace_csr_rdata == 32'd0);
-                if (ro_csr == 12'h344)
-                    assert ((trace_csr_rdata & ~32'h0000_0888) == 32'd0);
-                if (ro_csr == 12'hf11 || ro_csr == 12'hf12 ||
-                        ro_csr == 12'hf13 || ro_csr == 12'hf14)
-                    assert (trace_csr_rdata == 32'd0);
-            end
-        end
-    end
-`endif
-
-`ifdef DITDAH_E1_RVFI_WFI_WAKE_CHECK
-    // Bounded-liveness: sleep must exit within DITDAH_E1_WFI_BOUND cycles once an
-    // MIE-enabled IRQ is pending.
-    localparam integer DITDAH_E1_WFI_BOUND = 8;
-    reg [3:0] wfi_wake_counter;
-    always @(posedge clock) begin
-        if (reset) begin
-            wfi_wake_counter <= 4'd0;
-        end else if (status_sleep && status_irqPending) begin
-            wfi_wake_counter <= wfi_wake_counter + 4'd1;
-        end else begin
-            wfi_wake_counter <= 4'd0;
-        end
-    end
-    always @(posedge clock) begin
-        if (!reset) begin
-            assert (wfi_wake_counter < DITDAH_E1_WFI_BOUND);
-        end
-    end
-`endif
 endmodule

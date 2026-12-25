@@ -92,7 +92,23 @@ case class DitDahE1FormalCoreSignals(
     instrAddr: Referable[UInt],
     fetchOutstanding: Referable[Bool],
     mulActive: Referable[Bool],
-    debugDpc: Option[Referable[UInt]]
+    debugDpc: Option[Referable[UInt]],
+    commitNow: Referable[Bool],
+    commitInstr: Referable[Bits],
+    standardTrapCause: Referable[Bits],
+    standardTrapValue: Referable[UInt],
+    isCsr: Referable[Bool],
+    funct3: Referable[Bits],
+    csrAddr: Referable[Bits],
+    csrWriteEnable: Referable[Bool],
+    csrWriteData: Referable[Bits],
+    execWdata: Referable[UInt],
+    regAccessIllegal: Referable[Bool],
+    isLoad: Referable[Bool],
+    isStore: Referable[Bool],
+    memAddrLow2: Referable[Bits],
+    csrValid: Referable[Bool],
+    mimpidVal: Referable[UInt]
 )
 
 /** Dual-engine formal SVA helpers emitted into the top-level Formal layer. */
@@ -553,6 +569,33 @@ object DitDahE1Sva:
       wfiCounter := 0.U(4)
     }
 
+    val csrLegalAccess =
+      core.commitNonMem & core.isCsr & (core.funct3 =/= 4.B(3)) & !core.regAccessIllegal
+    val misaExpected = (if parameter.enableC then 0x40000014 else 0x40000010).U(xlen)
+    val roIdExpected = (core.csrAddr === CsrAddr.MIMPID.B(12)).?(core.mimpidVal, 0.U(xlen))
+    val rawMemMisaligned =
+      (core.isLoad & (
+        (((core.funct3 === 1.B(3)) | (core.funct3 === 5.B(3))) & core.memAddrLow2.bit(0)) |
+          ((core.funct3 === 2.B(3)) & (core.memAddrLow2 =/= 0.B(2)))
+      )) |
+        (core.isStore & (
+          ((core.funct3 === 1.B(3)) & core.memAddrLow2.bit(0)) |
+            ((core.funct3 === 2.B(3)) & (core.memAddrLow2 =/= 0.B(2)))
+        ))
+
+    val intrTargetPending = RegInit(false.B)
+    val intrTargetPc = RegInit(0.U(xlen))
+    when(trace.valid) {
+      intrTargetPending := false.B
+    }
+    when(intrEntry) {
+      intrTargetPending := true.B
+      intrTargetPc := trace.nextPc
+    }
+    when(core.stateReset | core.debugResetReq | core.stateDebug) {
+      intrTargetPending := false.B
+    }
+
     layer("Assume"):
       DitDahE1Formal.assumeActive(
         !((readCount === 0.U(2)) & !arFire) | !r.valid,
@@ -746,12 +789,24 @@ object DitDahE1Sva:
       )
 
       DitDahE1Formal.assertActive(
+        !core.stateReset | (core.csrMstatus === CsrBits.MSTATUS_RESET.B(xlen)),
+        "mstatus_reset_value_mpp_m_mode"
+      )
+      DitDahE1Formal.assertActive(
         (core.csrMstatus & mstatusReserved) === zero,
         "mstatus_reserved_zero_always"
       )
       DitDahE1Formal.assertActive(
         core.csrMstatus.bits(CsrBits.MSTATUS_MPP_HIGH, CsrBits.MSTATUS_MPP_LOW) === 3.B(2),
         "mstatus_mpp_always_m_mode"
+      )
+      DitDahE1Formal.assertActive(
+        (core.csrMie & mipMaskInv) === zero,
+        "mie_reserved_zero_always"
+      )
+      DitDahE1Formal.assertActive(
+        core.csrMtvec.asBits.bits(1, 0) === 0.B(2),
+        "mtvec_mode_direct_always"
       )
       DitDahE1Formal.assertActive(
         !trace.valid | ((trace.mstatus.asBits & mstatusReserved) === zero),
@@ -761,6 +816,51 @@ object DitDahE1Sva:
         !trace.valid | (trace.mstatus.asBits.bits(12, 11) === 3.B(2)),
         "mstatus_mpp_legal"
       )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & !core.csrValid) | (
+          core.execTrap &
+            (core.standardTrapCause === StandardCause.ILLEGAL_INSTRUCTION.B(xlen)) &
+            (core.standardTrapValue === core.commitInstr.asUInt)
+        ),
+        "unimplemented_csr_traps"
+      )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & (core.csrAddr === CsrAddr.MISA.B(12))) |
+          (!core.execTrap & (core.execWdata === misaExpected) & (core.postCommitMstatus === core.csrMstatus)),
+        "mrw_misa_read_write_no_trap"
+      )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & (core.csrAddr === CsrAddr.MIP.B(12))) |
+          (!core.execTrap & (core.execWdata === core.irqMip.asUInt) & (core.postCommitMstatus === core.csrMstatus)),
+        "mrw_mip_read_write_no_trap"
+      )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & (core.csrAddr.bits(11, 10) === 3.B(2)) & core.csrWriteEnable) | (
+          core.execTrap &
+            (core.standardTrapCause === StandardCause.ILLEGAL_INSTRUCTION.B(xlen)) &
+            (core.standardTrapValue === core.commitInstr.asUInt)
+        ),
+        "ro_csr_write_traps"
+      )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & (core.csrAddr.bits(11, 10) === 3.B(2)) & core.csrValid & !core.csrWriteEnable) |
+          (!core.execTrap & (core.execWdata === roIdExpected)),
+        "ro_csr_id_read_no_trap"
+      )
+      DitDahE1Formal.assertActive(
+        !(csrLegalAccess & (core.csrAddr === CsrAddr.MSTATUSH.B(12))) |
+          (!core.execTrap & (core.execWdata === 0.U(xlen)) & (core.postCommitMstatus === core.csrMstatus)),
+        "mstatush_mrw_read_zero_no_trap"
+      )
+      DitDahE1Formal.assertActive(
+        !(core.commitNow & core.regAccessIllegal) | (
+          core.execTrap & !core.execWaitsForMem & !core.execWriteRd &
+            (core.execTrapCause === TrapCause.RV32E_REGISTER.U(4)) &
+            (core.standardTrapCause === StandardCause.ILLEGAL_INSTRUCTION.B(xlen)) &
+            (core.standardTrapValue === core.commitInstr.asUInt)
+        ),
+        "rv32e_illegal_reg_trap_priority"
+      )
       val rv32eRegTrap = trapEntry & (trace.trapCause === TrapCause.RV32E_REGISTER.U(4))
       DitDahE1Formal.assertActive(
         !rv32eRegTrap | (
@@ -768,6 +868,22 @@ object DitDahE1Sva:
             (trace.mtval === trace.instr)
         ),
         "rv32e_reg_trap_priority_and_mtval"
+      )
+      DitDahE1Formal.assertActive(
+        !trace.valid | (trace.nextPc.asBits.bits(parameter.pcAlignmentBits - 1, 0) === 0.B(parameter.pcAlignmentBits)),
+        "trace_next_pc_aligned"
+      )
+      DitDahE1Formal.assertActive(
+        !intrEntry | (trace.instr === 0.U(xlen)),
+        "interrupt_trace_zero_instr"
+      )
+      DitDahE1Formal.assertActive(
+        !(trace.valid & !intrEntry & intrTargetPending) | (trace.pc === intrTargetPc),
+        "interrupt_target_pc_lands"
+      )
+      DitDahE1Formal.assertActive(
+        !(core.isLoad & core.isStore) & !(core.loadResponseOk & core.storeResponseOk),
+        "load_store_mutex"
       )
 
       // Fast 2-cycle WFI IRQ wake bound (core wakes on the immediate next cycle).
@@ -861,6 +977,64 @@ object DitDahE1Sva:
       DitDahE1Formal.coverActive(intrEntry & !maskExternal & maskSoftware, "cover_interrupt_software")
       DitDahE1Formal.coverActive(intrEntry & !maskExternal & !maskSoftware, "cover_interrupt_timer")
       DitDahE1Formal.coverActive(sleepWithIrq, "cover_sleep_with_irq")
+      DitDahE1Formal.coverActive(core.stateReset, "cover_mstatus_reset_state")
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MSTATUS.B(12)) & core.csrWriteEnable &
+          (core.csrWriteData.bits(CsrBits.MSTATUS_MPP_HIGH, CsrBits.MSTATUS_MPP_LOW) =/= 3.B(2)),
+        "cover_mstatus_write_non_mmode_mpp"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & !core.csrValid,
+        "cover_unimplemented_csr_trap"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MISA.B(12)) & !core.csrWriteEnable,
+        "cover_mrw_misa_read"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MISA.B(12)) & core.csrWriteEnable,
+        "cover_mrw_misa_write"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MIP.B(12)) & !core.csrWriteEnable,
+        "cover_mrw_mip_read"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MIP.B(12)) & core.csrWriteEnable,
+        "cover_mrw_mip_write"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr.bits(11, 10) === 3.B(2)) & core.csrWriteEnable,
+        "cover_ro_csr_write_trap"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr.bits(11, 10) === 3.B(2)) & core.csrValid & !core.csrWriteEnable,
+        "cover_ro_csr_id_read"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MSTATUSH.B(12)) & !core.csrWriteEnable,
+        "cover_mstatush_read"
+      )
+      DitDahE1Formal.coverActive(
+        csrLegalAccess & (core.csrAddr === CsrAddr.MSTATUSH.B(12)) & core.csrWriteEnable,
+        "cover_mstatush_write"
+      )
+      DitDahE1Formal.coverActive(
+        core.commitNow & core.regAccessIllegal,
+        "cover_rv32e_reg_trap"
+      )
+      DitDahE1Formal.coverActive(
+        core.commitNow & core.regAccessIllegal & rawMemMisaligned,
+        "cover_rv32e_reg_preempts_mem_misalign"
+      )
+      DitDahE1Formal.coverActive(
+        core.stateRun & (core.fetchPmpFault | core.fetchResponseError) & !core.debugResetReq,
+        "cover_run_fetch_fault"
+      )
+      DitDahE1Formal.coverActive(
+        trace.valid & !intrEntry & intrTargetPending,
+        "cover_interrupt_target_pc_lands"
+      )
       if parameter.prefetchWindowBits > 0 then
         DitDahE1Formal.coverActive(readCount === 2.U(2), "cover_prefetch_dual_outstanding")
       if parameter.enableJtag then

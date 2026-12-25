@@ -7,11 +7,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import formal_layers_sby
 
 
 def resolve_slang_so():
@@ -26,7 +31,10 @@ def resolve_slang_so():
 
 
 def rel(path):
-    return str(path.relative_to(REPO_ROOT))
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
 
 
 def run(cmd, log_path, cwd=REPO_ROOT):
@@ -119,131 +127,123 @@ def collect_check_statuses(checks_dir):
     return statuses
 
 
-WFI_WAKE_SBY_TEMPLATE = """[options]
-mode bmc
-expect pass,fail
-append 0
-depth {depth_plus}
-skip {depth}
+FORMAL_LAYER_WFI_WAKE_LABELS = {
+    "wfi_wake_bounded",
+}
 
-[engines]
-smtbmc z3
+FORMAL_LAYER_TRAP_CSR_LABELS = {
+    "trap_entry_clears_mie",
+    "trap_entry_saves_mie",
+    "trap_entry_sets_mpp",
+    "trap_entry_saves_pc",
+    "trap_entry_vectors",
+    "mret_restores_mie",
+    "mret_sets_mpie",
+    "mret_keeps_mpp",
+    "mret_returns_to_mepc",
+    "mip_mirrors_software_irq",
+    "mip_mirrors_timer_irq",
+    "mip_mirrors_external_irq",
+    "mip_reserved_zero",
+    "interrupt_entry_zero_mtval",
+    "interrupt_mask_reserved_zero",
+    "interrupt_mask_nonzero",
+    "interrupt_mask_enabled",
+    "interrupt_external_priority",
+    "interrupt_software_priority",
+    "interrupt_timer_priority",
+    "interrupt_target_pc_lands",
+}
 
-[script]
-plugin -i {slang_so}
-read_slang -I{core_dir} {trace_top_sv} {dut_sv} {core_dir}/DitDahE1Gpr.sv {dv_sv} {layers_sv} --top ditdah_e1_trace_top
-read -sv {check_basename}.sv {wrapper_sv}
-prep -flatten -nordff -top rvfi_testbench
-chformal -early
+FORMAL_LAYER_CSR_WARL_LABELS = {
+    "mstatus_reset_value_mpp_m_mode",
+    "mstatus_reserved_zero_always",
+    "mstatus_mpp_always_m_mode",
+    "mie_reserved_zero_always",
+    "mtvec_mode_direct_always",
+    "mstatus_reserved_zero",
+    "mstatus_mpp_legal",
+    "mepc_aligned",
+}
 
-[files]
-{macros_vh}
-{channel_sv}
-{testbench_sv}
-{checker_sv}
-
-[file defines.sv]
-`define RISCV_FORMAL
-`define RISCV_FORMAL_NRET 1
-`define RISCV_FORMAL_XLEN 32
-`define RISCV_FORMAL_ILEN 32
-`define RISCV_FORMAL_CHECKER rvfi_cover_check
-`define RISCV_FORMAL_RESET_CYCLES 1
-`define RISCV_FORMAL_CHECK_CYCLE {depth}
-`define YOSYS
-`define RISCV_FORMAL_ALIGNED_MEM
-`define RISCV_FORMAL_VALIDADDR(addr) 1'b1
-{extra_defines}
-`include "rvfi_macros.vh"
-
-[file {check_basename}.sv]
-`include "defines.sv"
-`include "rvfi_channel.sv"
-`include "rvfi_testbench.sv"
-`include "rvfi_cover_check.sv"
-
-[file cover_stmts.vh]
-always @* if (!reset) cover (1'b1);
-"""
+FORMAL_LAYER_CSR_ACCESS_LABELS = {
+    "unimplemented_csr_traps",
+    "mrw_misa_read_write_no_trap",
+    "mrw_mip_read_write_no_trap",
+    "ro_csr_write_traps",
+    "ro_csr_id_read_no_trap",
+    "mstatush_mrw_read_zero_no_trap",
+    "rv32e_illegal_reg_trap_priority",
+    "rv32e_reg_trap_priority_and_mtval",
+}
 
 
-def run_wfi_wake_suite(core_dir, source, logs_dir):
-    """Run the WFI bounded-wake proof outside the genchecks pipeline.
-
-    The proof relies on a counter and assertion inside formal/riscv_formal/
-    ditdah_e1/wrapper.sv guarded by DITDAH_E1_RVFI_WFI_WAKE_CHECK. genchecks has
-    no built-in template for this property, so we emit a hand-rolled SBY file
-    that elaborates the wrapper under symbolic IRQ inputs and runs BMC to
-    sufficient depth for the in-wrapper invariant to be checked.
-    """
-    suite = {
-        "name": "riscv_formal_liveness_wfi_wake",
-        "config": "wfi_wake.sby",
-        "checks_dir": rel(core_dir / "checks_wfi_wake"),
-        "property_groups": ["wfi_wake"],
-        "status": "fail",
-    }
-    bound = 8
-    depth = bound + 4
-    sby_dir = core_dir / "checks_wfi_wake"
-    if sby_dir.exists():
-        make_writable(sby_dir)
-        shutil.rmtree(sby_dir, ignore_errors=True)
-    sby_dir.mkdir(parents=True, exist_ok=True)
-    checks_root = source / "checks"
-    sby_text = WFI_WAKE_SBY_TEMPLATE.format(
+def run_formal_layer_group_suite(
+    rtl_dir,
+    out_dir,
+    *,
+    name,
+    tag,
+    property_groups,
+    labels,
+    depth=16,
+):
+    """Run a native Formal-layer SVA property group via yosys-slang/SBY."""
+    work_dir = out_dir / "formal_layer_groups"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    res = formal_layers_sby.run_slang_sby_task(
+        work_dir=work_dir,
+        rtl_dir=rtl_dir,
+        top="DitDahE1",
+        tag=tag,
+        mode="bmc",
         depth=depth,
-        depth_plus=depth + 1,
-        check_basename="wfi_wake_ch0",
-        extra_defines="`define DITDAH_E1_RVFI_ENABLE_IRQ\n`define DITDAH_E1_RVFI_WFI_WAKE_CHECK",
-        slang_so=resolve_slang_so(),
-        core_dir=str(core_dir.resolve()),
-        wrapper_sv=str((core_dir / "wrapper.sv").resolve()),
-        trace_top_sv=str((core_dir / "ditdah_e1_trace_top.sv").resolve()),
-        dut_sv=str((core_dir / "DitDahE1.sv").resolve()),
-        dv_sv=str((core_dir / "DitDahE1_DV.sv").resolve()),
-        layers_sv=str((core_dir / "layers-DitDahE1-DV.sv").resolve()),
-        macros_vh=str((checks_root / "rvfi_macros.vh").resolve()),
-        channel_sv=str((checks_root / "rvfi_channel.sv").resolve()),
-        testbench_sv=str((checks_root / "rvfi_testbench.sv").resolve()),
-        checker_sv=str((checks_root / "rvfi_cover_check.sv").resolve()),
+        include_safety=True,
+        include_assume=True,
+        include_cover=False,
+        keep_safety_labels={"DitDahE1_Formal_Safety.sv": set(labels)},
     )
-    sby_path = sby_dir / "wfi_wake_ch0.sby"
-    sby_path.write_text(sby_text, encoding="utf-8")
-    suite["generated_checks"] = ["wfi_wake_ch0"]
-    sby_step = run(
-        ["sby", "-f", "-d", "wfi_wake_ch0", str(sby_path)],
-        logs_dir / "riscv_formal_liveness_wfi_wake_sby.log",
-        cwd=sby_dir,
-    )
-    suite["sby"] = sby_step
-    status_path = sby_dir / "wfi_wake_ch0" / "status"
-    if status_path.exists():
-        status_text = status_path.read_text(encoding="utf-8", errors="replace").strip()
-        suite["check_statuses"] = [
+    passed = res.get("status") == "PASS"
+    suite = {
+        "name": name,
+        "config": f"formal_layer:{tag}",
+        "checks_dir": rel(work_dir / f"slang_{tag}"),
+        "property_groups": property_groups,
+        "generated_checks": [tag],
+        "check_statuses": [
             {
-                "check": "wfi_wake_ch0",
-                "status_file": rel(status_path),
-                "status": status_text,
+                "check": tag,
+                "status_file": rel(work_dir / f"slang_{tag}" / f"{tag}.sby"),
+                "status": "PASS" if passed else "FAIL",
             }
-        ]
-        if status_text.upper().startswith(("PASS", "DONE")) and sby_step["status"] == "pass":
-            suite["status"] = "pass"
-        else:
-            suite["reason"] = f"wfi_wake_ch0 status: {status_text}"
-    else:
-        suite["check_statuses"] = []
-        suite["reason"] = "wfi_wake_ch0 did not produce a status file."
+        ],
+        "sby": res,
+        "status": "pass" if passed else "fail",
+    }
+    if not passed:
+        suite["reason"] = f"Formal-layer group {tag} failed."
     return suite
 
 
-def run_trap_csr_suite(core_dir, source, logs_dir):
-    """Run the trap-entry and mret CSR transition proof."""
-    suite = {
-        "name": "riscv_formal_trap_csr",
-        "config": "trap_csr.sby",
-        "checks_dir": rel(core_dir / "checks_trap_csr"),
-        "property_groups": [
+def run_wfi_wake_suite(formal_rtl_dir, out_dir):
+    return run_formal_layer_group_suite(
+        formal_rtl_dir,
+        out_dir,
+        name="riscv_formal_liveness_wfi_wake",
+        tag="wfi_wake_ch0",
+        property_groups=["wfi_wake"],
+        labels=FORMAL_LAYER_WFI_WAKE_LABELS,
+        depth=12,
+    )
+
+
+def run_trap_csr_suite(formal_rtl_dir, out_dir):
+    return run_formal_layer_group_suite(
+        formal_rtl_dir,
+        out_dir,
+        name="riscv_formal_trap_csr",
+        tag="trap_csr_ch0",
+        property_groups=[
             "trap_csr_side_effects",
             "trap_entry_mstatus",
             "mret_exit_mstatus",
@@ -252,194 +252,33 @@ def run_trap_csr_suite(core_dir, source, logs_dir):
             "mpie_swap_all_traps",
             "interrupt_full_csr_side_effects",
         ],
-        "status": "fail",
-    }
-    depth = 16
-    sby_dir = core_dir / "checks_trap_csr"
-    if sby_dir.exists():
-        make_writable(sby_dir)
-        shutil.rmtree(sby_dir, ignore_errors=True)
-    sby_dir.mkdir(parents=True, exist_ok=True)
-    checks_root = source / "checks"
-    sby_text = WFI_WAKE_SBY_TEMPLATE.format(
-        depth=depth,
-        depth_plus=depth + 1,
-        check_basename="trap_csr_ch0",
-        extra_defines="`define DITDAH_E1_RVFI_ENABLE_IRQ\n`define DITDAH_E1_RVFI_TRAP_CSR_CHECK",
-        slang_so=resolve_slang_so(),
-        core_dir=str(core_dir.resolve()),
-        wrapper_sv=str((core_dir / "wrapper.sv").resolve()),
-        trace_top_sv=str((core_dir / "ditdah_e1_trace_top.sv").resolve()),
-        dut_sv=str((core_dir / "DitDahE1.sv").resolve()),
-        dv_sv=str((core_dir / "DitDahE1_DV.sv").resolve()),
-        layers_sv=str((core_dir / "layers-DitDahE1-DV.sv").resolve()),
-        macros_vh=str((checks_root / "rvfi_macros.vh").resolve()),
-        channel_sv=str((checks_root / "rvfi_channel.sv").resolve()),
-        testbench_sv=str((checks_root / "rvfi_testbench.sv").resolve()),
-        checker_sv=str((checks_root / "rvfi_cover_check.sv").resolve()),
+        labels=FORMAL_LAYER_TRAP_CSR_LABELS,
+        depth=16,
     )
-    sby_path = sby_dir / "trap_csr_ch0.sby"
-    sby_path.write_text(sby_text, encoding="utf-8")
-    suite["generated_checks"] = ["trap_csr_ch0"]
-    sby_step = run(
-        ["sby", "-f", "-d", "trap_csr_ch0", str(sby_path)],
-        logs_dir / "riscv_formal_trap_csr_sby.log",
-        cwd=sby_dir,
-    )
-    suite["sby"] = sby_step
-    status_path = sby_dir / "trap_csr_ch0" / "status"
-    if status_path.exists():
-        status_text = status_path.read_text(encoding="utf-8", errors="replace").strip()
-        suite["check_statuses"] = [
-            {
-                "check": "trap_csr_ch0",
-                "status_file": rel(status_path),
-                "status": status_text,
-            }
-        ]
-        if status_text.upper().startswith(("PASS", "DONE")) and sby_step["status"] == "pass":
-            suite["status"] = "pass"
-        else:
-            suite["reason"] = f"trap_csr_ch0 status: {status_text}"
-    else:
-        suite["check_statuses"] = []
-        suite["reason"] = "trap_csr_ch0 did not produce a status file."
-    return suite
 
 
-def run_csr_warl_suite(core_dir, source, logs_dir):
-    """Run the WARL per-field CSR legalization proof.
-
-    Drives the inline SVA in formal/riscv_formal/ditdah_e1/wrapper.sv guarded
-    by DITDAH_E1_RVFI_CSR_WARL_CHECK. Proves that the writable M-mode CSRs
-    only ever expose legal field values to software (reserved-zero bits stay
-    zero, mstatus.MPP is forced 11, mtvec.MODE=00, mepc[0]=0, mie writes
-    outside MSI/MTI/MEI do not stick).
-    """
-    suite = {
-        "name": "riscv_formal_csr_warl",
-        "config": "csr_warl.sby",
-        "checks_dir": rel(core_dir / "checks_csr_warl"),
-        "property_groups": ["csr_warl_legalization"],
-        "status": "fail",
-    }
-    depth = 16
-    sby_dir = core_dir / "checks_csr_warl"
-    if sby_dir.exists():
-        make_writable(sby_dir)
-        shutil.rmtree(sby_dir, ignore_errors=True)
-    sby_dir.mkdir(parents=True, exist_ok=True)
-    checks_root = source / "checks"
-    sby_text = WFI_WAKE_SBY_TEMPLATE.format(
-        depth=depth,
-        depth_plus=depth + 1,
-        check_basename="csr_warl_ch0",
-        extra_defines="`define DITDAH_E1_RVFI_ENABLE_IRQ\n`define DITDAH_E1_RVFI_CSR_WARL_CHECK",
-        slang_so=resolve_slang_so(),
-        core_dir=str(core_dir.resolve()),
-        wrapper_sv=str((core_dir / "wrapper.sv").resolve()),
-        trace_top_sv=str((core_dir / "ditdah_e1_trace_top.sv").resolve()),
-        dut_sv=str((core_dir / "DitDahE1.sv").resolve()),
-        dv_sv=str((core_dir / "DitDahE1_DV.sv").resolve()),
-        layers_sv=str((core_dir / "layers-DitDahE1-DV.sv").resolve()),
-        macros_vh=str((checks_root / "rvfi_macros.vh").resolve()),
-        channel_sv=str((checks_root / "rvfi_channel.sv").resolve()),
-        testbench_sv=str((checks_root / "rvfi_testbench.sv").resolve()),
-        checker_sv=str((checks_root / "rvfi_cover_check.sv").resolve()),
+def run_csr_warl_suite(formal_rtl_dir, out_dir):
+    return run_formal_layer_group_suite(
+        formal_rtl_dir,
+        out_dir,
+        name="riscv_formal_csr_warl",
+        tag="csr_warl_ch0",
+        property_groups=["csr_warl_legalization"],
+        labels=FORMAL_LAYER_CSR_WARL_LABELS,
+        depth=16,
     )
-    sby_path = sby_dir / "csr_warl_ch0.sby"
-    sby_path.write_text(sby_text, encoding="utf-8")
-    suite["generated_checks"] = ["csr_warl_ch0"]
-    sby_step = run(
-        ["sby", "-f", "-d", "csr_warl_ch0", str(sby_path)],
-        logs_dir / "riscv_formal_csr_warl_sby.log",
-        cwd=sby_dir,
-    )
-    suite["sby"] = sby_step
-    status_path = sby_dir / "csr_warl_ch0" / "status"
-    if status_path.exists():
-        status_text = status_path.read_text(encoding="utf-8", errors="replace").strip()
-        suite["check_statuses"] = [
-            {
-                "check": "csr_warl_ch0",
-                "status_file": rel(status_path),
-                "status": status_text,
-            }
-        ]
-        if status_text.upper().startswith(("PASS", "DONE")) and sby_step["status"] == "pass":
-            suite["status"] = "pass"
-        else:
-            suite["reason"] = f"csr_warl_ch0 status: {status_text}"
-    else:
-        suite["check_statuses"] = []
-        suite["reason"] = "csr_warl_ch0 did not produce a status file."
-    return suite
 
 
-def run_csr_access_suite(core_dir, source, logs_dir):
-    """Run implemented-address and read-only CSR access proofs."""
-    suite = {
-        "name": "riscv_formal_csr_access",
-        "config": "csr_access.sby",
-        "checks_dir": rel(core_dir / "checks_csr_access"),
-        "property_groups": ["csr_access_legality"],
-        "status": "fail",
-    }
-    depth = 16
-    sby_dir = core_dir / "checks_csr_access"
-    if sby_dir.exists():
-        make_writable(sby_dir)
-        shutil.rmtree(sby_dir, ignore_errors=True)
-    sby_dir.mkdir(parents=True, exist_ok=True)
-    checks_root = source / "checks"
-    sby_text = WFI_WAKE_SBY_TEMPLATE.format(
-        depth=depth,
-        depth_plus=depth + 1,
-        check_basename="csr_access_ch0",
-        extra_defines=(
-            "`define DITDAH_E1_RVFI_ENABLE_IRQ\n"
-            "`define DITDAH_E1_RVFI_CSR_TRACE\n"
-            "`define DITDAH_E1_RVFI_CSR_READONLY_CHECK"
-        ),
-        slang_so=resolve_slang_so(),
-        core_dir=str(core_dir.resolve()),
-        wrapper_sv=str((core_dir / "wrapper.sv").resolve()),
-        trace_top_sv=str((core_dir / "ditdah_e1_trace_top.sv").resolve()),
-        dut_sv=str((core_dir / "DitDahE1.sv").resolve()),
-        dv_sv=str((core_dir / "DitDahE1_DV.sv").resolve()),
-        layers_sv=str((core_dir / "layers-DitDahE1-DV.sv").resolve()),
-        macros_vh=str((checks_root / "rvfi_macros.vh").resolve()),
-        channel_sv=str((checks_root / "rvfi_channel.sv").resolve()),
-        testbench_sv=str((checks_root / "rvfi_testbench.sv").resolve()),
-        checker_sv=str((checks_root / "rvfi_cover_check.sv").resolve()),
+def run_csr_access_suite(formal_rtl_dir, out_dir):
+    return run_formal_layer_group_suite(
+        formal_rtl_dir,
+        out_dir,
+        name="riscv_formal_csr_access",
+        tag="csr_access_ch0",
+        property_groups=["csr_access_legality"],
+        labels=FORMAL_LAYER_CSR_ACCESS_LABELS,
+        depth=16,
     )
-    sby_path = sby_dir / "csr_access_ch0.sby"
-    sby_path.write_text(sby_text, encoding="utf-8")
-    suite["generated_checks"] = ["csr_access_ch0"]
-    sby_step = run(
-        ["sby", "-f", "-d", "csr_access_ch0", str(sby_path)],
-        logs_dir / "riscv_formal_csr_access_sby.log",
-        cwd=sby_dir,
-    )
-    suite["sby"] = sby_step
-    status_path = sby_dir / "csr_access_ch0" / "status"
-    if status_path.exists():
-        status_text = status_path.read_text(encoding="utf-8", errors="replace").strip()
-        suite["check_statuses"] = [
-            {
-                "check": "csr_access_ch0",
-                "status_file": rel(status_path),
-                "status": status_text,
-            }
-        ]
-        if status_text.upper().startswith(("PASS", "DONE")) and sby_step["status"] == "pass":
-            suite["status"] = "pass"
-        else:
-            suite["reason"] = f"csr_access_ch0 status: {status_text}"
-    else:
-        suite["check_statuses"] = []
-        suite["reason"] = "csr_access_ch0 did not produce a status file."
-    return suite
 
 
 def run_external_riscv_formal(out_dir, logs_dir):
@@ -572,6 +411,9 @@ def run_external_riscv_formal(out_dir, logs_dir):
             suite["reason"] = "Generated riscv-formal make step failed."
         return suite
 
+    formal_rtl_dir = out_dir / "formal_layers_rtl"
+    formal_layers_sby.build_core_profile(formal_rtl_dir, ["--minimal", "--c"])
+
     suites = [
         run_config(
             "checks",
@@ -603,10 +445,10 @@ def run_external_riscv_formal(out_dir, logs_dir):
             "riscv_formal_liveness_bounded",
             ["liveness_bounded"],
         ),
-        run_wfi_wake_suite(core_dir, source, logs_dir),
-        run_trap_csr_suite(core_dir, source, logs_dir),
-        run_csr_access_suite(core_dir, source, logs_dir),
-        run_csr_warl_suite(core_dir, source, logs_dir),
+        run_wfi_wake_suite(formal_rtl_dir, out_dir),
+        run_trap_csr_suite(formal_rtl_dir, out_dir),
+        run_csr_access_suite(formal_rtl_dir, out_dir),
+        run_csr_warl_suite(formal_rtl_dir, out_dir),
         run_config(
             "checks_interrupt",
             "checks_interrupt",

@@ -2380,7 +2380,9 @@ object DitDahE1Module
         fetchOutstanding, mulActive, debugDpc,
         memAddr, isStore, dataPmpDeny, loadPmpFault, storePmpFault,
         commitNow, standardTrapCause, standardTrapValue,
-        csrWriteEnable, csrAddr, csrWriteData
+        csrWriteEnable, csrAddr, csrWriteData,
+        commitInstr, isCsr, funct3, execWdata, regAccessIllegal, isLoad, memAddrLow2,
+        csrValid, mimpidOpt.getOrElse(0.U(parameter.xlen))
       )
 
   private def connectImmediateDecode(
@@ -2523,7 +2525,16 @@ object DitDahE1Module
       standardTrapValue: Referable[UInt],
       csrWriteEnable: Referable[Bool],
       csrAddr: Referable[Bits],
-      csrWriteData: Referable[Bits]
+      csrWriteData: Referable[Bits],
+      commitInstr: Referable[Bits],
+      isCsr: Referable[Bool],
+      funct3: Referable[Bits],
+      execWdata: Referable[UInt],
+      regAccessIllegal: Referable[Bool],
+      isLoad: Referable[Bool],
+      memAddrLow2: Referable[Bits],
+      csrValid: Referable[Bool],
+      mimpidVal: Referable[UInt]
   )(using Arena, Context, Block, sourcecode.File, sourcecode.Line, sourcecode.Name.Machine, InstanceContext, ResetScope, Seq[LayerTree]): Unit =
     given ClockScope = ClockScope.posedge(io.clock.clock)
     DitDahE1Formal(
@@ -2585,7 +2596,23 @@ object DitDahE1Module
         instrAddr = instrAddr,
         fetchOutstanding = fetchOutstanding,
         mulActive = mulActive,
-        debugDpc = debugDpc
+        debugDpc = debugDpc,
+        commitNow = commitNow,
+        commitInstr = commitInstr,
+        standardTrapCause = standardTrapCause,
+        standardTrapValue = standardTrapValue,
+        isCsr = isCsr,
+        funct3 = funct3,
+        csrAddr = csrAddr,
+        csrWriteEnable = csrWriteEnable,
+        csrWriteData = csrWriteData,
+        execWdata = execWdata,
+        regAccessIllegal = regAccessIllegal,
+        isLoad = isLoad,
+        isStore = isStore,
+        memAddrLow2 = memAddrLow2,
+        csrValid = csrValid,
+        mimpidVal = mimpidVal
       )
     )
     connectPmpFormal(
