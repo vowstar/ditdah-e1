@@ -33,6 +33,7 @@ object CsrAddr:
   val MISA:      Int = 0x301
   val MIE:       Int = 0x304
   val MTVEC:     Int = 0x305
+  val MSTATUSH:  Int = 0x310
   val MSCRATCH:  Int = 0x340
   val MEPC:      Int = 0x341
   val MCAUSE:    Int = 0x342

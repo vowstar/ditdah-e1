@@ -98,6 +98,7 @@ trait DitDahE1Csr:
     valid := false.B
     // Priv Spec v1.12 §2.1: only csr[11:10] == 2'b11 is read-only.
     readOnly := addr.bits(11, 10) === 3.B(2)
+    when(addr === CsrAddr.MSTATUSH.B(12)) { valid := true.B }
     when(addr === CsrAddr.MSTATUS.B(12)) { valid := true.B; data := mstatus }
     val misa = if parameter.enableC then 0x40000014 else 0x40000010
     when(addr === CsrAddr.MISA.B(12)) { valid := true.B; data := misa.B(parameter.xlen) }

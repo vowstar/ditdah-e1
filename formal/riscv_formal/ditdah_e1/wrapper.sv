@@ -278,6 +278,12 @@ module rvfi_wrapper (
     assign rvfi_csr_mtvec_rdata = trace_csr_addr == 12'h305 ? trace_csr_rdata : 32'd0;
     assign rvfi_csr_mtvec_wdata = trace_csr_addr == 12'h305 ? trace_csr_wdata : 32'd0;
 `endif
+`ifdef RISCV_FORMAL_CSR_MSTATUSH
+    assign rvfi_csr_mstatush_rmask = trace_csr_addr == 12'h310 ? trace_csr_rmask : 32'd0;
+    assign rvfi_csr_mstatush_wmask = trace_csr_addr == 12'h310 ? trace_csr_wmask : 32'd0;
+    assign rvfi_csr_mstatush_rdata = trace_csr_addr == 12'h310 ? trace_csr_rdata : 32'd0;
+    assign rvfi_csr_mstatush_wdata = trace_csr_addr == 12'h310 ? trace_csr_wdata : 32'd0;
+`endif
 `ifdef RISCV_FORMAL_CSR_MSCRATCH
     assign rvfi_csr_mscratch_rmask = trace_csr_addr == 12'h340 ? trace_csr_rmask : 32'd0;
     assign rvfi_csr_mscratch_wmask = trace_csr_addr == 12'h340 ? trace_csr_wmask : 32'd0;
@@ -489,15 +495,15 @@ module rvfi_wrapper (
     wire ro_is_write_attempt = ro_is_csr_insn &&
                                ((ro_funct3 == 3'd1) || (ro_funct3 == 3'd5) || (ro_field != 5'd0));
     wire ro_is_readonly_csr = ro_csr[11:10] == 2'b11;
-    wire ro_is_const_mrw_csr = (ro_csr == 12'h301) || (ro_csr == 12'h344);
+    wire ro_is_const_mrw_csr = (ro_csr == 12'h301) || (ro_csr == 12'h310) || (ro_csr == 12'h344);
     wire ro_registers_legal = rvfi_insn[11:7] < 5'd16 &&
                               (ro_funct3[2] || ro_field < 5'd16);
     wire ro_is_implemented_addr =
         ro_csr == 12'h300 || ro_csr == 12'h301 || ro_csr == 12'h304 ||
-        ro_csr == 12'h305 || ro_csr == 12'h340 || ro_csr == 12'h341 ||
-        ro_csr == 12'h342 || ro_csr == 12'h343 || ro_csr == 12'h344 ||
-        ro_csr == 12'hf11 || ro_csr == 12'hf12 || ro_csr == 12'hf13 ||
-        ro_csr == 12'hf14;
+        ro_csr == 12'h305 || ro_csr == 12'h310 || ro_csr == 12'h340 ||
+        ro_csr == 12'h341 || ro_csr == 12'h342 || ro_csr == 12'h343 ||
+        ro_csr == 12'h344 || ro_csr == 12'hf11 || ro_csr == 12'hf12 ||
+        ro_csr == 12'hf13 || ro_csr == 12'hf14;
     always @(posedge clock) begin
         if (!reset && trace_valid && ro_is_csr_insn) begin
             if (!ro_is_implemented_addr)
@@ -515,6 +521,8 @@ module rvfi_wrapper (
                 end
                 if (ro_csr == 12'h301)
                     assert (trace_csr_rdata == 32'h4000_0014);
+                if (ro_csr == 12'h310)
+                    assert (trace_csr_rdata == 32'd0);
                 if (ro_csr == 12'h344)
                     assert ((trace_csr_rdata & ~32'h0000_0888) == 32'd0);
                 if (ro_csr == 12'hf11 || ro_csr == 12'hf12 ||

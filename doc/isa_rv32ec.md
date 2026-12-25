@@ -52,6 +52,7 @@ The supported non-CSR privileged `SYSTEM` instructions are:
 The supported machine CSRs are:
 
 - `mstatus`
+- `mstatush`
 - `mie`
 - `mip`
 - `mtvec`

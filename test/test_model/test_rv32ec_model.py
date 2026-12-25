@@ -419,6 +419,28 @@ def test_zicsr_mstatus_reset_mpp_is_m_mode_in_model():
     assert model.trace[1]["trap"] is False
 
 
+def test_zicsr_mrw_mstatush_read_zero_and_writes_ignored_in_model():
+    model = run_program(
+        [
+            i_type(-1, 0, 0x0, 5),
+            csrrs(0x310, 0, 1),
+            csrrw(0x310, 5, 2),
+            csrrs(0x310, 5, 3),
+            csrrc(0x310, 5, 4),
+            csrrwi(0x310, 0x1F, 6),
+            csrrsi(0x310, 0x1F, 7),
+            csrrci(0x310, 0x1F, 8),
+            csrrs(0x310, 0, 9),
+            0x00100073,
+        ],
+        max_steps=12,
+    )
+
+    assert all(entry["trap"] is False for entry in model.trace[:-1])
+    for reg in (1, 2, 3, 4, 6, 7, 8, 9):
+        assert model.regs[reg] == 0
+
+
 def test_zicsr_mrw_misa_mip_writes_ignored_in_model():
     model = run_program(
         [

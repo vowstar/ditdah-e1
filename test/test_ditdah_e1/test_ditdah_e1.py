@@ -89,6 +89,7 @@ CSR_MSTATUS = 0x300
 CSR_MISA = 0x301
 CSR_MIE = 0x304
 CSR_MTVEC = 0x305
+CSR_MSTATUSH = 0x310
 CSR_MSCRATCH = 0x340
 CSR_MEPC = 0x341
 CSR_MCAUSE = 0x342
@@ -1810,6 +1811,30 @@ async def _expect_readonly_csrrw_traps(dut, csr):
     traces = await with_timeout(collect_trace(dut, 1), 10, "us")
     assert_trace(traces[0], 0, program[0], trap=True, cause=1)
     assert traces[0]["mcause"] == 2
+
+
+@cocotb.test()
+async def zicsr_mrw_mstatush_read_zero_and_writes_ignored(dut):
+    # mstatush (0x310) is an RV32-only MRW CSR: MBE/SBE are hardwired 0 on
+    # little-endian M-mode-only harts, so reads return 0 and writes commit
+    # without trapping.
+    program = [
+        i_type(-1 & 0xFFF, 0, 0x0, 5),
+        csrrs(CSR_MSTATUSH, 0, 1),
+        csrrw(CSR_MSTATUSH, 5, 2),
+        csrrs(CSR_MSTATUSH, 5, 3),
+        csrrc(CSR_MSTATUSH, 5, 4),
+        csrrwi(CSR_MSTATUSH, 0x1F, 6),
+        csrrsi(CSR_MSTATUSH, 0x1F, 7),
+        csrrci(CSR_MSTATUSH, 0x1F, 8),
+        csrrs(CSR_MSTATUSH, 0, 9),
+        EBREAK,
+    ]
+    await start_core(dut, pack_words(program))
+    traces = await with_timeout(collect_trace(dut, len(program)), 20, "us")
+    for idx, rd in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7), (7, 8), (8, 9)):
+        assert_trace(traces[idx], idx * 4, program[idx], rd=rd, rd_wdata=0)
+    assert_trace(traces[9], 36, EBREAK, trap=True, cause=2)
 
 
 @cocotb.test()

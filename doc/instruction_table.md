@@ -35,8 +35,9 @@ implementation:
 
 - Always M-mode.
 - Direct `mtvec` mode only.
-- Implemented CSRs: `mstatus`, `mie`, `mip`, `mtvec`, `mscratch`, `mepc`,
-  `mcause`, `mtval`, `mvendorid`, `marchid`, `mimpid`, `mhartid`, and `misa`.
+- Implemented CSRs: `mstatus`, `mstatush`, `mie`, `mip`, `mtvec`, `mscratch`,
+  `mepc`, `mcause`, `mtval`, `mvendorid`, `marchid`, `mimpid`, `mhartid`, and
+  `misa`.
 - Machine software, timer, and external interrupt inputs are supported.
 - WFI is a privileged `SYSTEM` instruction, not a `Zicsr` CSR instruction.
 - The optional JTAG interface provides single-hart Debug Mode.

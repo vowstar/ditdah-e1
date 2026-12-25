@@ -82,9 +82,9 @@ The first machine-mode subset is intentionally small:
 
 - The core always runs in M-mode.
 - `CSRRW`, `CSRRS`, `CSRRC`, `CSRRWI`, `CSRRSI`, and `CSRRCI` are supported.
-- Implemented machine CSRs are `mstatus`, `mie`, `mip`, `mtvec`, `mscratch`,
-  `mepc`, `mcause`, `mtval`, `mvendorid`, `marchid`, `mimpid`, `mhartid`, and
-  `misa`.
+- Implemented machine CSRs are `mstatus`, `mstatush`, `mie`, `mip`, `mtvec`,
+  `mscratch`, `mepc`, `mcause`, `mtval`, `mvendorid`, `marchid`, `mimpid`,
+  `mhartid`, and `misa`.
 - `mtvec` direct mode is supported. Vectored mode is not implemented.
 - Interrupt inputs are machine software, machine timer, and machine external.
 - An interrupt may be taken between architectural instructions when its pending
